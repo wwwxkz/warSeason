@@ -1,830 +1,762 @@
-class Country {
-    constructor(name, code) {
-        this.name = name;
-        this.code = code;
-        this.troops = 1;
-    }
-    setBorders(borders) {
-        this.borders = borders
-    }
-    setOwner(player) {
-        this.owner = player;
-    }
-    setColor(color) {
-        this.color = color;
-    }
-    borders() {
-        return this.borders;
-    }
-    status() {
-        return this.troops;
-    }
-    setTrops(set) {
-        this.troops = set;
-    }
-    addTrops(add) {
-        this.troops += parseInt(add);
-    }
-    removeTrops(remove) {
-        this.troops -= remove;
-    }
-    reassignTrops(reassign, who) {
-        if (reassign < this.troops) {
-            this.removeTrops(reassign);
-            who.addTrops(reassign);
-            return {
-                status: true,
-                message: ''
-            }
+import { maps } from './maps.js'
+
+const $ = (selector) => document.querySelector(selector)
+const app = $('#app'),
+  modal = $('#modal')
+const icon = (name) =>
+  `<svg aria-hidden="true" class="icon"><use href="assets/icons.svg#${name}"></use></svg>`
+const esc = (s) =>
+  String(s ?? '').replace(
+    /[&<>"']/g,
+    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
+  )
+const button = (action, label, cls = '', options = '') =>
+  `<button type="button" class="${cls}" data-action="${action}" ${options}>${label}</button>`
+const square = (action, symbol, label) =>
+  button(action, icon(symbol), 'square', `title="${label}" aria-label="${label}"`)
+const player = (id) => room.players.find((p) => p.id === id)
+const nick = (id) => esc(player(id)?.name)
+const my = () => player(me)
+const host = () => room.host === me
+const chip = (p) => `<i class="chip" style="--pc:${p.color}"></i>`
+const disabled = (when) => (when ? 'disabled' : '')
+const codeFromURL = () =>
+  new URLSearchParams(location.search).get('sala')?.trim().toUpperCase().slice(0, 6) || ''
+const invite = (code) => location.origin + location.pathname + '?sala=' + encodeURIComponent(code)
+let room,
+  me,
+  token,
+  clockDiff = 0,
+  busy = false,
+  page,
+  panel,
+  noticeTimer,
+  audio,
+  vector,
+  observer
+let source,
+  destination,
+  selectionTurn,
+  count = 1,
+  sound = localStorage.sound !== 'off'
+const key = (code) => 'warseason-' + code
+
+function beep(high = false) {
+  if (!sound || !window.AudioContext) return
+  audio ??= new AudioContext()
+  const oscillator = audio.createOscillator(),
+    volume = audio.createGain()
+  oscillator.frequency.value = high ? 660 : 310
+  oscillator.connect(volume).connect(audio.destination)
+  volume.gain.setValueAtTime(0.065, audio.currentTime)
+  volume.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + (high ? 0.5 : 0.12))
+  oscillator.start()
+  oscillator.stop(audio.currentTime + 0.55)
+}
+function tools() {
+  $('#tools').innerHTML =
+    (room
+      ? `<div class="smallLogo">WAR <span>SEASON</span></div>
+    <button data-action="invite" class="roomCode" title="Copiar convite">${room.code} ${icon('copy')}</button>`
+      : '') +
+    `<div class="toolset">${button('help', icon('book-open') + '<span>Como jogar</span>', 'help', 'aria-label="Como jogar"')}
+    ${square('sound', sound ? 'volume-2' : 'volume-x', sound ? 'Desativar som' : 'Ativar som')}
+    ${room ? square('leave', 'log-out', 'Sair da sala') : ''}</div>`
+}
+function notice(message) {
+  const el = $('#notice')
+  el.textContent = message
+  el.hidden = false
+  clearTimeout(noticeTimer)
+  noticeTimer = setTimeout(() => (el.hidden = true), 3600)
+}
+function openPanel(id, title, content) {
+  panel = id
+  modal.innerHTML = `<div class="row spread"><h2 id="modal-title">${title}</h2>${square('close', 'x', 'Fechar')}</div>${content}<div role="alert" id="modal-error"></div>`
+  if (!modal.open) modal.showModal()
+}
+modal.onclose = () => {
+  panel = null
+}
+function help() {
+  openPanel(
+    'help',
+    icon('book-open') + ' Como jogar',
+    `
+    <h3>Prepare a partida</h3><p>Crie uma sala, copie o convite ou compartilhe o código. Jogue com 2 a 6 pessoas ou adicione bots. Cada jogador escolhe sua cor, vota no mapa e marca que está pronto. O anfitrião inicia a partida.</p>
+    <h3>Missão e vitória</h3><p>Em equipe, todos têm o mesmo objetivo. O anfitrião escolhe entre missões secretas, conquistar três territórios além dos iniciais ou dominar todo o mapa. Mantenha a conquista até o fim da rodada, quando todos terão jogado. Fique de olho nos avisos de vitória iminente.</p>
+    <h3>1 · Reforçar</h3><p>Selecione um território seu no mapa e distribua as tropas da reserva. Reforços não usados ficam guardados para o seu próximo turno. Antes de terminar os reforços, troque três cartas iguais ou uma de cada tipo por mais cinco tropas.</p>
+    <h3>2 · Atacar</h3><p>Escolha uma origem com ao menos duas tropas e depois um inimigo vizinho. Ataque uma vez ou até conquistar ou ficar com uma tropa. No empate dos dados, a defesa vence. Ao conquistar, escolha quantas tropas extras enviar. Você pode atacar novamente.</p>
+    <h3>3 · Remanejar</h3><p>Mova tropas uma vez entre territórios seus e vizinhos, deixando pelo menos uma na origem, ou encerre o turno. Conquiste ao menos um território para receber uma carta.</p>
+    <h3>Diplomacia e eventos</h3><p>Combine alianças de 1 a 3 rodadas. Aliados não podem se atacar durante o acordo. Eventos, quando ativados, podem alterar os exércitos. Se a conexão cair, volte pelo mesmo navegador.</p>`,
+  )
+}
+function home(join = false, code = '', name = localStorage.playerName || '') {
+  page = 'home'
+  document.body.className = page
+  tools()
+  app.innerHTML = `<div class="entry">
+    <h1 aria-label="War Season">
+      <span class="stars" aria-hidden="true"><i></i>★ <b>★</b> ★<i></i></span>
+      <span class="war">WAR</span><span class="banner"><b>SEASON</b></span>
+    </h1>
+    <section class="box entryBox">
+      <div class="tabs">
+        ${button('createTab', icon('flag') + 'Criar sala', join ? '' : 'selected', 'aria-pressed="' + !join + '"')}
+        ${button('joinTab', icon('log-in') + 'Entrar na sala', join ? 'selected' : '', 'aria-pressed="' + join + '"')}
+      </div>
+      <form id="entryForm">
+        <label for="name">Seu nome</label>
+        <div class="field">${icon('user')}<input id="name" name="name" value="${esc(name)}" required maxlength="20" autocomplete="nickname" placeholder="Digite seu nome">
+          ${square('dice', 'dices', 'Sortear nome')}</div>
+        ${
+          join
+            ? `<label for="code">Código da sala</label>
+          <div class="field">${icon('shield')}<input id="code" value="${esc(code)}" required maxlength="6" autocomplete="off" placeholder="Ex. G7TK2A"></div>
+          <details class="serverIP"><summary>Outro servidor por IP</summary>
+            <input id="ip" aria-label="IP do servidor" autocomplete="off" placeholder="192.168.1.10:8080">
+          </details>`
+            : ''
         }
-        return {
-            status: false,
-            message: 'You do not have that many'
+        <button class="primary big" type="submit">${join ? 'Entrar na sala' : 'Criar sala'} ${icon('arrow-right')}</button>
+        <div id="resume"></div>
+      </form>
+      <div class="facts">${icon('users')} 2 a 6 jogadores <span>◆</span> ${icon('bot')} Bots disponíveis</div>
+    </section>
+  </div>`
+  const resume = () => {
+    const saved = $('#code')?.value.trim().toUpperCase() || localStorage.lastRoom
+    $('#resume').innerHTML =
+      saved && localStorage[key(saved)]
+        ? button('resume', 'Voltar à sala ' + esc(saved), 'text', 'data-code="' + esc(saved) + '"')
+        : ''
+  }
+  if ($('#code')) $('#code').oninput = resume
+  resume()
+  $('#entryForm').onsubmit = (e) => {
+    e.preventDefault()
+    const name = $('#name').value.trim()
+    if (!name) return notice('Digite seu nome para jogar.')
+    const code = $('#code')?.value.trim().toUpperCase()
+    if (join && !/^[A-Z0-9]{6}$/.test(code)) return notice('Informe o código de seis caracteres.')
+    const ip = $('#ip')?.value.trim()
+    if (ip) {
+      if (!/^(?:[0-9]{1,3}\.){3}[0-9]{1,3}(:[0-9]{1,5})?$/.test(ip))
+        return notice('Informe um IPv4 e, se necessário, a porta.')
+      try {
+        const dest = new URL(location.protocol + '//' + ip)
+        if (!ip.includes(':')) dest.port = location.port || (location.protocol === 'https:' ? '443' : '80')
+        if (dest.origin !== location.origin) {
+          dest.searchParams.set('sala', code)
+          dest.hash = new URLSearchParams({ nome: name })
+          location.assign(dest)
+          return
         }
+      } catch {
+        return notice('Confira o endereço IP e a porta.')
+      }
     }
-    atack(who) {
-        if (this.troops > 1) {
-            let found = false;
-            Object.keys(this.borders).forEach(key => {
-                if (who == this.borders[key] && who.owner != this.owner) {
-                    this.removeTrops(this.rng());
-                    if (this.status() <= 0) {
-                        this.borders[key].setTrops(1);
-                    }
-                    if (this.status() >= 2) {
-                        this.borders[key].removeTrops(this.rng());
-                        if (this.borders[key].status() <= 0) {
-                            this.borders[key].setTrops(1);
-                            this.removeTrops(1);
-                            this.borders[key].setOwner(this.owner);
-                            this.borders[key].setColor(this.color);
-                        }
-                    }
-                    found = true;
-                }
-            });
-            if (found != true) {
-                return {
-                    status: false,
-                    message: 'This country is not a border of yours or it is your territorty'
-                }
-            }
+    request({ type: join ? 'join' : 'create', name, code })
+  }
+}
+function forget(code) {
+  sessionStorage.removeItem(key(code))
+  if (localStorage[key(code)] === token) localStorage.removeItem(key(code))
+  if (localStorage.lastRoom === code && !localStorage[key(code)]) localStorage.removeItem('lastRoom')
+  room = token = me = null
+  $('#offline').hidden = true
+  disposeMap()
+  modal.close()
+  history.replaceState(null, '', location.pathname)
+  home()
+}
+
+async function request(action, poll = false) {
+  if (busy && !poll) return
+  const submit = $('#entryForm button[type=submit]')
+  if (!poll) {
+    busy = true
+    if (submit) submit.disabled = true
+  }
+  const session = token
+  const data = { code: room?.code, token, turn: room?.game?.deadline, ...action }
+  try {
+    const response = await fetch('/api', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(data),
+      signal: AbortSignal.timeout(10000),
+    })
+    const result = await response.json()
+    if (poll && token !== session) return
+    if (!response.ok) {
+      if (data.token && [403, 404].includes(response.status) && action.type === 'state') {
+        token = data.token
+        forget(data.code)
+      }
+      if (modal.open) $('#modal-error').textContent = result.error
+      else notice(result.error)
+      return
+    }
+    if (result.left) return forget(room.code)
+    $('#offline').hidden = true
+    clockDiff = result.now - Date.now()
+    if (!result.room || (room && room.revision >= result.room.revision)) return
+    const prev = room
+    room = result.room
+    me = result.me
+    token = result.token || data.token
+    if (!prev) {
+      localStorage.playerName = my().name
+      localStorage.lastRoom = room.code
+      sessionStorage[key(room.code)] = localStorage[key(room.code)] = token
+      history.replaceState(null, '', invite(room.code))
+    }
+    if (room.game?.turn === me && prev?.game?.turn !== me) beep(true)
+    render()
+  } catch (err) {
+    console.error(err)
+    if (room && poll) $('#offline').hidden = false
+    else notice('Falha de conexão. Tente novamente.')
+  } finally {
+    if (!poll) {
+      busy = false
+      if (submit) submit.disabled = false
+    }
+  }
+}
+async function pollState() {
+  if (room && !busy) await request({ type: 'state', revision: room.revision }, true)
+  setTimeout(pollState, document.hidden ? 4000 : 1250)
+}
+function render() {
+  const next = room.game ? 'game' : 'lobby'
+  if (page !== next) {
+    disposeMap()
+    page = document.body.className = next
+    modal.close()
+    tools()
+    app.innerHTML = ''
+  }
+  if (room.game) renderGame()
+  else lobby()
+  if (modal.open && panel === 'diplomacy') diplomacy()
+  if (modal.open && panel === 'chat') chat()
+}
+
+const colors = ['Vermelho', 'Azul', 'Amarelo', 'Verde', 'Roxo', 'Rosa', 'Laranja', 'Turquesa']
+function lobby() {
+  const settings = room.settings
+  const allReady = room.players.length >= 2 && room.players.every((p) => p.ready)
+  const canStart = allReady && (!settings.teams || new Set(room.players.map((p) => p.team)).size >= 2)
+  const seats = room.players
+    .map(
+      (p) => `
+    <div class="seat">
+      <span class="avatar" style="--pc:${p.color}">${icon(p.bot ? 'bot' : 'user')}</span>
+      <div class="grow"><b>${esc(p.name)}</b> ${p.id === me ? '<small>(você)</small>' : ''}
+        ${room.host === p.id ? icon('crown') : ''}
+        <div class="${p.ready ? 'green' : 'muted'}">${p.ready ? 'Pronto' : 'Aguardando'}</div>
+      </div>
+      ${settings.teams ? `<select aria-label="Equipe de ${esc(p.name)}" data-team="${p.id}" ${disabled(p.id !== me && !(host() && p.bot))}>${['A', 'B', 'C'].map((t) => `<option value="${t}" ${p.team === t ? 'selected' : ''}>Equipe ${t}</option>`).join('')}</select>` : ''}
+      ${host() && p.id !== me ? button('remove', icon('x'), 'square', `data-id="${p.id}" title="Remover jogador" aria-label="Remover ${esc(p.name)}"`) : ''}
+    </div>`,
+    )
+    .join('')
+  app.innerHTML = `<section class="box waiting">
+    <div class="spread row lobbyTop"><div><div class="eyebrow">Código da sala</div><h2 class="code">${room.code}</h2></div>
+      ${button('invite', icon('link') + 'Copiar convite', 'brass')}
+    </div>
+    <div class="columns">
+      <div><div class="spread row"><h3>Jogadores · ${room.players.length}/6</h3>${host() && room.players.length < 6 ? button('bot', icon('plus') + 'Bot', 'outline') : ''}</div>
+        ${seats}
+        <div class="eyebrow">Sua cor</div>
+        <div class="palette">${room.palette.map((c, i) => button('color', my().color === c ? icon('check') : '', 'swatch', `aria-label="${colors[i]}" title="${colors[i]}" data-color="${c}" style="--pc:${c}" ${disabled(room.players.some((p) => p.color === c && p.id !== me))}`)).join('')}</div>
+      </div>
+      <div><h3>Vote no mapa</h3>
+        <div class="maps">${Object.entries(maps)
+          .map(([id, m]) =>
+            button(
+              'vote',
+              `<div class="thumbnail" id="map-${id}"></div>
+          <b>${m.name}</b><span>${Object.keys(m.territories).length} territórios</span><strong>${room.players.filter((p) => p.vote === id).length} voto(s)</strong>`,
+              'mapChoice ' + (id === my().vote ? 'chosen' : ''),
+              `data-map="${id}"`,
+            ),
+          )
+          .join('')}</div>
+        <p class="muted">Mapa atual · <b>${maps[room.map].name}</b></p>
+        <div class="row spread"><h3>Regras</h3><small>${host() ? 'Você é o anfitrião' : 'Definidas pelo anfitrião'}</small></div>
+        <label class="option">Objetivo <select id="mode" ${disabled(!host())}>${Object.entries({
+          mission: 'Missão secreta',
+          quick: 'Ganhar 3 territórios',
+          world: 'Dominar o mapa',
+        })
+          .map(
+            ([v, text]) => `<option value="${v}" ${settings.mode === v ? 'selected' : ''}>${text}</option>`,
+          )
+          .join('')}</select></label>
+        <label class="option">Tempo por turno <select id="seconds" ${disabled(!host())}>${[30, 60, 90, 120, 180, 300].map((s) => `<option value="${s}" ${s === settings.seconds ? 'selected' : ''}>${s} s</option>`).join('')}</select></label>
+        <label class="option">Jogar em equipes<input type="checkbox" id="teams" ${disabled(!host())} ${settings.teams ? 'checked' : ''}></label>
+        <label class="option">Eventos mundiais<input type="checkbox" id="events" ${disabled(!host())} ${settings.events ? 'checked' : ''}></label>
+      </div>
+    </div>
+    <div class="row controls">
+      ${chatButton()}
+      ${button('ready', icon('check') + (my().ready ? 'Cancelar pronto' : 'Estou pronto'), my().ready ? 'outline' : 'brass')}
+      ${host() ? button('start', 'Iniciar partida' + icon('swords'), 'primary', disabled(!canStart)) : ''}
+    </div>
+    <div class="hint">${!allReady ? 'São necessários ao menos dois jogadores, todos prontos.' : !canStart ? 'Dividam-se em pelo menos duas equipes.' : host() ? 'Todos prontos para começar!' : 'Aguardando o anfitrião iniciar.'}</div>
+  </section>`
+  // Thumbnails reuse jVectorMap's paths without attaching interactive map listeners.
+  for (const [id, m] of Object.entries(maps)) {
+    const def = jvm.Map.maps[m.vector]
+    $('#map-' + id).innerHTML =
+      `<svg viewBox="0 0 ${def.width} ${def.height}" aria-hidden="true">${Object.values(def.paths)
+        .map((p) => `<path d="${p.path}"/>`)
+        .join('')}</svg>`
+  }
+}
+function chatButton() {
+  return button(
+    'chat',
+    icon('messages-square') + 'Chat' + (room.chat.length ? ' · ' + room.chat.length : ''),
+    'outline',
+  )
+}
+function chat() {
+  const value = $('#message')?.value || ''
+  openPanel(
+    'chat',
+    'Chat da sala',
+    `<div id="messages">${room.chat.map((m) => `<p><b>${esc(m.name)}</b> ${esc(m.message)}</p>`).join('') || '<p class="muted">Ainda não há mensagens.</p>'}</div>
+    <form class="row" id="send"><input id="message" value="${esc(value)}" maxlength="180" autocomplete="off" placeholder="Escreva uma mensagem" required>
+    <button aria-label="Enviar" class="brass">${icon('send')}</button></form>`,
+  )
+  $('#messages').scrollTop = $('#messages').scrollHeight
+  $('#message').focus()
+  $('#send').onsubmit = (e) => {
+    e.preventDefault()
+    const message = $('#message').value.trim()
+    if (message) {
+      $('#message').value = ''
+      request({ type: 'chat', message })
+    }
+  }
+}
+function allied(id) {
+  return (
+    (room.settings.teams && player(id).team === my().team) ||
+    room.game.alliances.some((a) => [a.to, a.from].includes(me) && [a.to, a.from].includes(id))
+  )
+}
+function diplomacy() {
+  const g = room.game
+  const rounds = $('#rounds')?.value || '2'
+  openPanel(
+    'diplomacy',
+    'Alianças',
+    `
+    <p>Durante um acordo, nenhum dos dois pode atacar o outro. A rodada atual já conta.</p>
+    <label class="option">Duração <select id="rounds">${[1, 2, 3].map((n) => `<option ${n == rounds ? 'selected' : ''} value="${n}">${n} rodada(s)</option>`).join('')}</select></label>
+    ${room.players
+      .filter((p) => p.id !== me && territoryCount(p.id))
+      .map((p) => {
+        const offer = g.offers.find((a) => a.from === p.id && a.to === me)
+        const pact = g.alliances.find((a) => [me, p.id].includes(a.from) && [me, p.id].includes(a.to))
+        const attr = 'data-id="' + p.id + '"'
+        return `<div class="row seat">${chip(p)}<b class="grow">${esc(p.name)}</b>${
+          pact
+            ? 'Até a rodada ' + pact.until
+            : allied(p.id)
+              ? 'Sua equipe'
+              : offer
+                ? offer.rounds +
+                  ' rod. ' +
+                  button('accept', 'Aceitar', 'brass', attr) +
+                  button('reject', icon('x'), 'outline', attr + ' aria-label="Recusar"')
+                : g.offers.some((a) => a.from === me && a.to === p.id)
+                  ? 'Enviada'
+                  : button('offer', 'Propor', 'outline', attr)
+        }</div>`
+      })
+      .join('')}
+    ${g.alliances.length ? '<h3>Acordos ativos</h3>' + g.alliances.map((a) => `<p>${nick(a.from)} e ${nick(a.to)} · até a rodada ${a.until}</p>`).join('') : ''}`,
+  )
+}
+
+const territoryCount = (id) => Object.values(room.game.territories).filter((t) => t.owner === id).length
+const territoryName = (id) => maps[room.map].territories[id]?.name
+const phaseNames = {
+  reinforce: 'Reforços',
+  attack: 'Ataque',
+  move: 'Remanejamento',
+  finished: 'Fim da partida',
+}
+function disposeMap() {
+  observer?.disconnect()
+  vector?.remove()
+  observer = vector = source = destination = selectionTurn = null
+}
+function mountGame() {
+  delete app.dataset.victory
+  app.innerHTML = `<section class="board box"><div id="turn"></div><div id="map"></div><div id="orders"></div></section>
+    <aside class="box"><div id="stats"></div><div id="log"></div></aside>`
+  const def = maps[room.map]
+  vector = new jvm.Map({
+    container: window.jQuery('#map'),
+    map: def.vector,
+    backgroundColor: 'transparent',
+    zoomOnScroll: false,
+    zoomMax: 6,
+    regionStyle: {
+      initial: { stroke: '#142434', 'stroke-width': room.map === 'classic' ? 3 : 1, 'stroke-opacity': 1 },
+      hover: { 'fill-opacity': 0.76, cursor: 'pointer' },
+    },
+    labels: { regions: { render: (code) => String(room.game.territories[code].troops) } },
+    regionLabelStyle: {
+      initial: { fill: '#fff4da', 'font-size': '15', 'font-family': 'Source', 'font-weight': '800' },
+    },
+    onRegionTipShow: (event, tip, code) => {
+      const t = room.game.territories[code]
+      tip.text(territoryName(code) + ' · ' + player(t.owner).name + ' · ' + t.troops + ' tropa(s)')
+    },
+  })
+  let down
+  const map = $('#map')
+  map.addEventListener('pointerdown', (e) => {
+    down = e
+  })
+  map.addEventListener('pointerup', (e) => {
+    const code = e.target.dataset.code
+    if (
+      code &&
+      down?.pointerId === e.pointerId &&
+      Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 7
+    )
+      choose(code)
+    down = null
+  })
+  map.addEventListener('keydown', (e) => {
+    if (e.target.dataset.code && ['Enter', ' '].includes(e.key)) {
+      e.preventDefault()
+      choose(e.target.dataset.code)
+    }
+  })
+  // During a viewport change the grid can briefly collapse. jVectorMap divides by
+  // the preceding base scale, so even a single zero-size update breaks future zooms.
+  const instance = vector
+  window.jQuery(window).off('resize', instance.onResize)
+  observer = new ResizeObserver(() => {
+    if (instance !== vector || !map.clientWidth || !map.clientHeight) return
+    if (instance.container.width() > 0 && instance.container.height() > 0) instance.updateSize()
+  })
+  observer.observe(map)
+}
+function targets(from) {
+  const g = room.game
+  if (!from || g.phase === 'reinforce' || g.territories[from].troops < 2) return []
+  return maps[room.map].territories[from].neighbors.filter((to) => {
+    const id = g.territories[to].owner
+    return g.phase === 'move' ? id === me : id !== me && !allied(id)
+  })
+}
+function choose(id) {
+  const g = room.game,
+    t = g.territories[id]
+  if (g.phase === 'finished') return
+  if (g.turn !== me || g.pending)
+    return notice(territoryName(id) + ' · ' + player(t.owner).name + ' · ' + t.troops + ' tropa(s)')
+  if (source === id) source = destination = null
+  else if (targets(source).includes(id)) destination = id
+  else if (t.owner === me) {
+    if (t.troops < 2 && g.phase !== 'reinforce') return notice('Deixe ao menos uma tropa na origem.')
+    source = id
+    destination = null
+  } else
+    return notice(
+      g.phase === 'reinforce'
+        ? 'Escolha um território seu.'
+        : 'Escolha primeiro a origem e depois um vizinho destacado.',
+    )
+  count = g.phase === 'reinforce' ? g.players[me].reserve : 1
+  orders()
+}
+function updateClock() {
+  if (!$('#timer') || !room?.game) return
+  const time = Math.max(0, Math.ceil((room.game.deadline - Date.now() - clockDiff) / 1000))
+  $('#timer').textContent = Math.floor(time / 60) + ':' + String(time % 60).padStart(2, '0')
+  $('#timer').classList.toggle('urgent', time <= 10)
+}
+function quantity(min, max) {
+  count = Math.max(min, Math.min(count, max))
+  return `<div class="quantity">${square('less', 'minus', 'Diminuir')}<input aria-label="Quantidade de tropas" type="number" id="amount" min="${min}" max="${max}" value="${count}">${square('more', 'plus', 'Aumentar')}${button('max', 'Máx.', 'text')}</div>`
+}
+function orders() {
+  const g = room.game,
+    mine = g.turn === me,
+    moves = targets(source)
+  for (const [code, region] of Object.entries(vector.regions)) {
+    const t = g.territories[code]
+    region.element.setStyle('fill', player(t.owner).color)
+    region.element.label.node.textContent = t.troops
+    const shape = region.element.shape.node
+    shape.setAttribute('tabindex', '0')
+    shape.setAttribute('role', 'button')
+    shape.setAttribute(
+      'aria-label',
+      territoryName(code) + ' · ' + player(t.owner).name + ' · ' + t.troops + ' tropas',
+    )
+    shape.classList.toggle(
+      'dim',
+      !!source && g.phase !== 'reinforce' && !moves.includes(code) && source !== code,
+    )
+    shape.classList.toggle('chosen', source === code || destination === code)
+  }
+  const stats = g.players[me]
+  let text = '',
+    controls = ''
+  if (g.phase === 'finished') {
+    text = 'Vitória de ' + g.winners.map(nick).join(' e ')
+    controls = host() ? button('rematch', 'Nova partida', 'brass') : 'Aguardando o anfitrião'
+  } else if (!territoryCount(me)) {
+    text = 'Você foi eliminado. Acompanhe a partida.'
+  } else if (!mine) {
+    text = 'Aguarde o turno de ' + nick(g.turn) + '.'
+  } else if (g.pending) {
+    text = 'Território conquistado!'
+    controls = button('transferPanel', 'Enviar tropas', 'brass')
+  } else if (g.phase === 'reinforce') {
+    text = source ? territoryName(source) : 'Escolha um território seu para reforçar.'
+    controls =
+      `<b>Reserva · ${stats.reserve}</b>` +
+      (source ? quantity(1, stats.reserve) + button('place', 'Reforçar', 'primary') : '')
+  } else {
+    const attack = g.phase === 'attack'
+    text = !source
+      ? 'Escolha uma origem com duas ou mais tropas.'
+      : territoryName(source) +
+        (destination
+          ? ' → ' + territoryName(destination)
+          : moves.length
+            ? ' · Escolha um vizinho destacado.'
+            : ' · Sem vizinhos disponíveis.')
+    if (destination)
+      controls = attack
+        ? button('attack', icon('dices') + 'Atacar', 'primary') + button('all', 'Até o fim', 'outline')
+        : quantity(1, g.territories[source].troops - 1) + button('move', 'Mover e encerrar', 'primary')
+    controls += button('next', (attack ? 'Remanejar' : 'Fim do turno') + icon('chevron-right'), 'brass')
+  }
+  $('#orders').innerHTML = `<div class="orderText">${text}</div><div class="row wrap">${controls}</div>`
+}
+function transferPanel() {
+  const p = room.game.pending
+  count = 0
+  openPanel(
+    'transfer',
+    'Território conquistado!',
+    `<p>${territoryName(p.from)} → ${territoryName(p.to)}</p>
+    <p>Uma tropa já ocupou o território. Quantas tropas extras deseja mover?</p>
+    <div class="row wrap">${quantity(0, p.max)}${button('transfer', 'Confirmar', 'primary')}</div>`,
+  )
+}
+function renderGame() {
+  const g = room.game,
+    mine = g.turn === me,
+    finished = g.phase === 'finished'
+  if (!vector) mountGame()
+  const turnKey = [g.turn, g.round, g.phase, !!g.pending].join()
+  if (selectionTurn !== turnKey) {
+    source = destination = null
+    selectionTurn = turnKey
+    if (panel === 'transfer') modal.close()
+  }
+  if (destination && !targets(source).includes(destination)) destination = null
+  $('#turn').innerHTML = `<div class="row spread wrap">
+    <div><div class="eyebrow">Rodada ${g.round} · ${maps[room.map].name}</div>
+      <h2>${finished ? 'Fim da partida' : chip(player(g.turn)) + (mine ? 'Sua vez' : 'Vez de ' + nick(g.turn))}</h2>
+    </div>
+    <div class="row phases">${['reinforce', 'attack', 'move'].map((k, i) => `<span class="${k === g.phase ? 'active' : ''}">${i + 1}. ${phaseNames[k]}</span>`).join('')}</div>
+    ${finished ? '' : '<div class="row timer">' + icon('clock') + '<b id="timer"></b></div>'}</div>
+    ${g.contenders.length && !finished ? `<div class="alert">Vitória iminente · ${g.contenders.map(nick).join(', ')}</div>` : ''}
+    ${g.event ? `<div class="event">${esc(g.event)}</div>` : ''}`
+  updateClock()
+  orders()
+  const stats = g.players[me],
+    offers = g.offers.filter((a) => a.to === me).length
+  $('#stats').innerHTML = `<h3>${icon('target')} Sua missão</h3><p>${esc(stats.goal)}</p>
+    <div class="row spread"><h3>Jogadores</h3><small title="Territórios e tropas no mapa">Terr. / Tropas</small></div>
+    ${room.players
+      .map((p) => {
+        const list = Object.values(g.territories).filter((t) => t.owner === p.id)
+        return `<div class="row score ${list.length ? '' : 'out'} ${g.turn === p.id ? 'active' : ''}">${chip(p)}
+        <b class="grow">${esc(p.name)} ${p.id === me ? '(você)' : ''} ${p.bot ? icon('bot') : ''}</b>
+        ${room.settings.teams ? 'Eq. ' + p.team : ''}
+        <span>${list.length} / ${list.reduce((n, t) => n + t.troops, 0)}</span>
+      </div>`
+      })
+      .join('')}
+    <div class="row wrap sideActions">${button('cards', icon('layers') + 'Cartas · ' + stats.cards.length, 'outline')}
+    ${button('diplomacy', icon('handshake') + 'Alianças' + (offers ? ' (' + offers + ')' : ''), offers ? 'brass' : 'outline')}
+    ${chatButton()}</div><h3>Diário de guerra</h3>`
+  $('#log').innerHTML = g.log
+    .slice()
+    .reverse()
+    .map((l) => `<div>${esc(l)}</div>`)
+    .join('')
+  if (mine && g.pending && !modal.open) transferPanel()
+  if (finished && !modal.open && !app.dataset.victory) {
+    app.dataset.victory = 'true'
+    openPanel(
+      'victory',
+      icon('trophy') + ' Vitória!',
+      `<p>${g.winners.map(nick).join(' e ')} · Rodada ${g.round}</p>${host() ? button('rematch', 'Nova partida', 'primary') : button('close', 'Ver tabuleiro', 'brass')}`,
+    )
+  }
+}
+
+document.addEventListener('change', (e) => {
+  const el = e.target
+  if (el.dataset.team) request({ type: 'team', id: el.dataset.team, team: el.value })
+  if (['teams', 'events', 'seconds', 'mode'].includes(el.id)) {
+    request({
+      type: 'settings',
+      settings: {
+        [el.id]: el.id === 'seconds' ? Number(el.value) : el.id === 'mode' ? el.value : el.checked,
+      },
+    })
+  }
+  if (el.id === 'amount') amount(0)
+})
+function amount(delta) {
+  const el = $('#amount')
+  if (el) el.value = count = Math.max(+el.min, Math.min(+el.max, Math.trunc(Number(el.value)) + delta))
+}
+document.addEventListener('click', async (e) => {
+  const btn = e.target.closest('button')
+  if (!btn) return
+  const { action, id, map, color, code } = btn.dataset
+  if (action !== 'sound') beep()
+  switch (action) {
+    case 'createTab':
+    case 'joinTab':
+      home(action === 'joinTab', $('#code')?.value || codeFromURL(), $('#name').value)
+      break
+    case 'dice': {
+      const names = ['Corvo', 'Lince', 'Falcão', 'Tigre', 'Águia', 'Lobo', 'Leão', 'Raposa', 'Puma', 'Urso']
+      $('#name').value =
+        names[Math.floor(Math.random() * names.length)] + ' ' + Math.floor(10 + Math.random() * 90)
+      break
+    }
+    case 'resume':
+      return request({ type: 'state', code, token: localStorage[key(code)] })
+    case 'sound':
+      sound = !sound
+      localStorage.sound = sound ? 'on' : 'off'
+      beep()
+      tools()
+      break
+    case 'close':
+      modal.close()
+      break
+    case 'help':
+      help()
+      break
+    case 'invite': {
+      const url = invite(room.code)
+      try {
+        await navigator.clipboard.writeText(url)
+        notice('Link de convite copiado!')
+      } catch {
+        openPanel(
+          'invite',
+          'Convide seus amigos',
+          `<p>Compartilhe o código <b>${room.code}</b> ou copie o link.</p><input id="url" value="${esc(url)}" readonly>`,
+        )
+        $('#url').select()
+        if (document.execCommand('copy')) {
+          modal.close()
+          notice('Link de convite copiado!')
         }
-        else {
-            return {
-                status: false,
-                message: 'You can not atack with just one troop'
-            }
-        }
-        return {
-            status: true,
-            message: ''
-        }
+      }
+      break
     }
-    rng() {
-        return Math.floor(Math.random() * 4);
+    case 'leave':
+      openPanel(
+        'leave',
+        'Sair da sala?',
+        `<p>${room.game && room.game.phase !== 'finished' ? 'Um bot assumirá suas tropas. Para voltar depois, apenas feche a aba.' : 'Sua vaga será liberada.'}</p>
+      <div class="row">${button('close', 'Cancelar', 'outline')}${button('confirmLeave', 'Sair da sala', 'primary')}</div>`,
+      )
+      break
+    case 'confirmLeave':
+      return request({ type: 'leave' })
+    case 'vote':
+      return request({ type: 'vote', map })
+    case 'color':
+      return request({ type: 'color', color })
+    case 'ready':
+      return request({ type: 'ready', ready: !my().ready })
+    case 'remove':
+      return request({ type: 'remove', id })
+    case 'chat':
+      chat()
+      break
+    case 'diplomacy':
+      diplomacy()
+      break
+    case 'offer':
+      return request({ type: 'offer', to: id, rounds: Number($('#rounds').value) })
+    case 'accept':
+    case 'reject':
+      return request({ type: 'reply', from: id, accept: action === 'accept' })
+    case 'cards': {
+      const g = room.game,
+        cards = g.players[me].cards
+      openPanel(
+        'cards',
+        'Suas cartas',
+        `<p>${cards.map(esc).join(' · ') || 'Nenhuma carta ainda.'}</p>
+        <p>Conquiste um território para ganhar uma carta ao fim do turno. Troque três iguais ou três diferentes por cinco tropas durante os reforços.</p>
+        ${button('trade', 'Trocar cartas', 'brass', disabled(g.turn !== me || g.phase !== 'reinforce' || cards.length < 3))}`,
+      )
+      break
     }
-}
-
-class Player {
-    constructor(name) {
-        this.name = name;
-        this.goal = this.randomGoal();
-        this.troops = 5;
-    }
-    randomGoal() {
-        let goals = [
-            'Conquer 3 countries',
-            'Conquer 24 countries',
-            'Conquer the world',
-        ]
-        return goals[Math.floor(Math.random() * 3)];
-    }
-    setColor(color) {
-        this.color = color;
-    }
-}
-
-class Round {
-    constructor() {
-        this.round = 0;
-    }
-    nextRound(players, countries) {
-        this.round += 1;
-        players.forEach(player => {
-            player.troops += 5;
-        });
-        //this.verifyWin(players, countries);
-    }
-    verifyWin(players, countries) {
-        // Conquer 3 countries
-        // Conquer 24 countries
-        let countriesNumber = 0;
-        // Conquer the world
-        let world = 0;
-        players.forEach(player => {
-            if (player.goal == 'Conquer 3 countries') {
-                countries.forEach(country => {
-                    if (country.owner == player) {
-                        countriesNumber += 1;
-                    }
-                    else {
-                        world = 1;
-                    }
-                });
-                if (countriesNumber == 3 || world == 0) {
-                    this.wonScreen(player);
-                }
-            }
-            if (player.goal == 'Conquer 24 countries') {
-                countries.forEach(country => {
-                    if (country.owner == player) {
-                        countries += 1;
-                    }
-                    else {
-                        world = 1;
-                    }
-                });
-                if (countries == 24 || world == 0) {
-                    this.wonScreen(player);
-                }
-            }
-            if (player.goal == 'Conquer the world') {
-                countries.forEach(country => {
-                    if (country.owner != player) {
-                        world = 1;
-                    }
-                });
-                if (world == 0) {
-                    this.wonScreen(player);
-                }
-            }
-        });
-    }
-    wonScreen(player) {
-        console.log(player, ' Won');
-        this.restartGame();
-        return;
-    }
-    restartGame() {
-        throw new Error("Restarting");
-    }
-}
-
-class Map {
-    constructor(countries, players) {
-        this.countries = countries;
-        this.players = players;
-        this.setPlayersColor();
-        this.setCountriesOwner();
-        this.getCountries();
-    }
-    getCountries() {
-        Object.keys(this.countries).forEach(key => {
-            return this.countries[key];
-        });
-    }
-    setPlayersColor() {
-        let colors = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
-        const randomly = () => Math.random() - 0.5;
-        let randomColors = [].concat(colors).sort(randomly);
-        Object.keys(this.players).forEach(key => {
-            this.players[key].setColor(randomColors[key]);
-        })
-    }
-    setCountriesOwner() {
-        let quotient = Math.floor(this.countries.length / this.players.length);
-        let remainder = this.countries.length % this.players.length;
-        let pkey = 0;
-        let lkey = 0;
-        const randomly = () => Math.random() - 0.5;
-        let randomCountries = [].concat(this.countries).sort(randomly);
-        Object.keys(randomCountries).forEach(key => {
-            if (this.players.length == pkey) {
-                quotient = remainder;
-            }
-            if (key == (parseInt(lkey) + parseInt(quotient))) {
-                lkey = key;
-                if (pkey + 1 != this.players.length) {
-                    pkey += 1;
-                }
-            }
-            randomCountries[key].setOwner(this.players[pkey]);
-            randomCountries[key].setColor(this.players[pkey].color);
-        });
-    }
-}
-
-function buildMaps(selectMap) {
-    if (selectMap == 1) {
-        // War World
-        //  - North America
-        const mx = new Country('México', 'MX');
-        const ca = new Country('Califórnia', 'CA');
-        const ny = new Country('Nova York', 'NY');
-        const lb = new Country('Labrador', 'LB');
-        const va = new Country('Vancouver', 'VA');
-        const ot = new Country('Ottawa', 'OT');
-        const mk = new Country('Mackenzie', 'MK');
-        const ak = new Country('Alaska', 'AK');
-        const gr = new Country('Groelândia', 'GR');
-        //  - South America
-        const ar = new Country('Argentina', 'AR');
-        const br = new Country('Brasil', 'BR');
-        const co = new Country('Colombia', 'CO');
-        const pe = new Country('Peru', 'PE');
-        //  - Europe
-        const is = new Country('Islândia', 'IS');
-        const ig = new Country('Inglaterra', 'IG');
-        const fr = new Country('França', 'FR');
-        const al = new Country('Alemanha', 'AL');
-        const po = new Country('Polônia', 'PO');
-        const ms = new Country('Moscou', 'MS');
-        const sc = new Country('Suécia', 'SC');
-        //  - Africa
-        const ag = new Country('Argélia', 'AG');
-        const eg = new Country('Egíto', 'EG');
-        const su = new Country('Sudão', 'SU');
-        const cg = new Country('Congo', 'CG');
-        const as = new Country('África do Sul', 'AS');
-        const mg = new Country('Madagascar', 'MG');
-        //  - Asia
-        const sb = new Country('Sibéria', 'SB');
-        const vd = new Country('Vladvostok', 'VD');
-        const cn = new Country('China', 'CN');
-        const jp = new Country('Japão', 'JP');
-        const vi = new Country('Vietnã', 'VI');
-        const id = new Country('Índia', 'ID');
-        const om = new Country('Oriente Médio', 'OM');
-        const aa = new Country('Aral', 'AA');
-        const ok = new Country('Omsk', 'OK');
-        const dd = new Country('Dudinka', 'DD');
-        const mo = new Country('Mongolia', 'MO');
-        const tc = new Country('Tchita', 'TC');
-        //  - Australis
-        const au = new Country('Austrália', 'AU');
-        const sm = new Country('Sumatra', 'sm');
-        const bo = new Country('Borneo', 'BO');
-        const ng = new Country('Nova Guiné', 'NG');
-        //  - North America
-        mx.setBorders([co, ca, ny]);
-        ca.setBorders([ny, mx, va, ot]);
-        ny.setBorders([lb, ot, mx, ca]);
-        lb.setBorders([gr, ot, ny]);
-        va.setBorders([ca, ot, mk, ak]);
-        ot.setBorders([ca, ny, lb, mk, va]);
-        mk.setBorders([ot, va, ak, gr]);
-        ak.setBorders([va, mk, vd]);
-        gr.setBorders([lb, is, mk]);
-        //  - South America
-        ar.setBorders([br, pe]);
-        br.setBorders([pe, ar, co, ag]);
-        co.setBorders([br, pe, mx]);
-        pe.setBorders([br, pe, ca]);
-        //  - Europe
-        is.setBorders([gr, ig]);
-        ig.setBorders([is, fr, al, sc]);
-        fr.setBorders([ag, al, po, ig]);
-        al.setBorders([fr, po, ig]);
-        po.setBorders([fr, al, ms,  eg, om]);
-        ms.setBorders([sc, po, om, ok, aa]);
-        sc.setBorders([mo, ig]);
-        //  - Africa
-        ag.setBorders([fr, eg, su, cg, br]);
-        eg.setBorders([ag, su, po, om, fr]);
-        su.setBorders([eg, ag, cg, mg]);
-        cg.setBorders([su, ag, as]);
-        as.setBorders([mg, cg, su]);
-        mg.setBorders([su, as]);
-        //  - Asia
-        sb.setBorders([vd, dd, tc]);
-        vd.setBorders([sb, tc, cn, jp, ak]);
-        cn.setBorders([mo, jp, vd, vi, id, aa, ok]);
-        jp.setBorders([cn, vd]);
-        vi.setBorders([cn, id, bo]);
-        id.setBorders([cn, vi, aa, om]);
-        ok.setBorders([ms, aa, dd, cn, mo]);
-        aa.setBorders([ok, ms, cn, om, id, dd]);
-        om.setBorders([id, aa, ms, eg, po]);
-        dd.setBorders([ok, mo, tc, sb, aa ,cn]);
-        mo.setBorders([cn, tc, ok, dd]);
-        tc.setBorders([dd, mo, sb, vd, cn]);
-        //  - Australis
-        au.setBorders([sm, bo, ng]);
-        sm.setBorders([id, au]);
-        bo.setBorders([vi, au, ng]);
-        ng.setBorders([au, bo]);
-        //
-        return [
-            // North America
-            mx, ca, ny, lb, va, ot, mk, ak, gr,
-            // South America
-            ar, br, co, pe,
-            // Europe
-            is, ig, fr, al, po, ms, sc,
-            // Africa
-            ag, eg, su, cg, as, mg,
-            // Asia
-            sb, vd, cn, jp, vi, id, om, aa, ok, dd, mo, tc,
-            // Australis
-            au, sm, bo, ng
-        ];
-    }
-    if (selectMap == 2) {
-        // Risk World
-        //  - North America
-        const ca = new Country('Central America', 'CA');
-        const wus = new Country('Western United States', 'WUS');
-        const eus = new Country('Eastern United States', 'EUS');
-        const qc = new Country('Quebec', 'QC');
-        const on = new Country('Ontario', 'ON');
-        const ab = new Country('Alberta', 'AB');
-        const ak = new Country('Alaska', 'AK');
-        const nwt = new Country('North West Territory', 'NWT');
-        const gl = new Country('Greenland', 'GL');
-        //  - South America
-        const co = new Country('Colombia', 'CO');
-        const ar = new Country('Argentina', 'AR');
-        const br = new Country('Brazil', 'BR');
-        const pe = new Country('Peru', 'PE');
-        //  - Europe
-        const uk = new Country('Ukraine', 'UK');
-        const sc = new Country('Scandinavia', 'SC');
-        const ne = new Country('Northern Europe', 'NE');
-        const se = new Country('Southern Europe', 'SE');
-        const we = new Country('Western Europe', 'WE');
-        const gb = new Country('Great Britain', 'GB');
-        const il = new Country('Iceland', 'IL');
-        //  - Africa
-        const na = new Country('North Africa', 'NA');
-        const eg = new Country('Egypt', 'EG');
-        const cg = new Country('Congo', 'CG');
-        const ea = new Country('East Africa', 'EA');
-        const sa = new Country('South Africa', 'SA');
-        const mg = new Country('Madagascar', 'MG');
-        //  - Asia
-        const sb = new Country('Siberia', 'SB');
-        const ur = new Country('Ural', 'UR');
-        const af = new Country('Afghanistan', 'AF');
-        const yk = new Country('Yakutsk', 'YK');
-        const kc = new Country('Kamchatka', 'KC');
-        const ir = new Country('Irkutsk', 'IR');
-        const mo = new Country('Mongolia', 'MO');
-        const jp = new Country('Japan', 'JP');
-        const cn = new Country('China', 'CN');
-        const id = new Country('India', 'ID');
-        const me = new Country('Middle East', 'ME');
-        const sm = new Country('Siam', 'SM');
-        //  - Australis
-        const wa = new Country('Western Australia', 'WA');
-        const eas = new Country('Eastern Australia', 'EAS');
-        const is = new Country('Indonesia', 'IS');
-        const ng = new Country('New Guinea', 'NG');
-        //  - North America
-        ca.setBorders([wus, eus, co]);
-        wus.setBorders([ab, eus, ca, on]);
-        eus.setBorders([wus, on, ca, qc]);
-        qc.setBorders([eus, on]);
-        on.setBorders([eus, qc, wus, ab, nwt]);
-        ab.setBorders([on, wus, nwt, ak]);
-        ak.setBorders([ab, nwt, kc]);
-        nwt.setBorders([ak, ab, on]);
-        gl.setBorders([qc, on, nwt, il]);
-        //  - South America
-        co.setBorders([br, pe, ca]);
-        ar.setBorders([br, pe]);
-        br.setBorders([ar, co, pe, na]);
-        pe.setBorders([br, ar, co]);
-        //  - Europe
-        uk.setBorders([ne, sc, se, me, af, ur]);
-        sc.setBorders([uk, il, ne, gb]);
-        ne.setBorders([se, we, gb, sc, uk]);
-        se.setBorders([we, ne, uk, me, eg, na]);
-        we.setBorders([se, ne, gb]);
-        gb.setBorders([il, we, sc, ne]);
-        il.setBorders([gb, sc, gl]);
-        //  - Africa
-        na.setBorders([eg, cg, ea, se, br, we]);
-        eg.setBorders([na, ea, me, se]);
-        cg.setBorders([na, ea, sa]);
-        ea.setBorders([cg, sa, na, eg, mg]);
-        sa.setBorders([cg, ea, mg]);
-        mg.setBorders([sa, ea]);
-        //  - Asia
-        sb.setBorders([ur, cn, mo, ir, yk]);
-        ur.setBorders([sb, cn, af, uk]);
-        af.setBorders([id, me, ur, cn, uk]);
-        yk.setBorders([kc, ir, sb]);
-        kc.setBorders([yk, ir, mo, jp, ak]);
-        ir.setBorders([mo, kc, yk, sb]);
-        mo.setBorders([kc, ir, cn, sb, jp]);
-        jp.setBorders([mo, kc]);
-        cn.setBorders([mo, sb, ur, af, id, sm]);
-        id.setBorders([cn, sm, af, me]);
-        me.setBorders([af, id, eg, se, uk]);
-        sm.setBorders([cn, id, is]);
-        //  - Australis
-        wa.setBorders([eas, is, ng]);
-        eas.setBorders([ng, wa]);
-        is.setBorders([wa, ng, sm]);
-        ng.setBorders([is, eas, wa]);
-        //
-        return [
-            // North America
-            ca, wus, eus, qc, on, ab, ak, nwt, gl,
-            // South America
-            co, ar, br, pe,
-            // Europe
-            uk, sc, ne, se, we, gb, il,
-            // Africa
-            na, eg, cg, ea, sa, mg,
-            // Asia
-            sb, ur, af, yk, kc, ir, mo, jp, cn, id, me, sm,
-            // Australis
-            wa, eas, is, ng
-        ];
-    }
-
-    
-}
-
-class Game {
-    constructor() {
-        const p1 = new Player('wwwxkz');
-        const p2 = new Player('klaus');
-        const p3 = new Player('alon');
-        const p4 = new Player('ket');
-        const p5 = new Player('ramon');
-        this.players = [p1, p2, p3, p4, p5];
-        this.selectMap(this.turn, this.players);          
-    }
-    selectMap(turn, players) {
-        var map = ['war-world', 1];
-        $("#map").append(`
-        <div id="map-menu-popup">
-            <div>Select Map</div>
-            <div id="map-menu-popup-select">
-                <div id="map-menu-popup-select-map-1">
-                    <img src="" alt="War"/>              
-                </div> &nbsp &nbsp
-                <div id="map-menu-popup-select-map-2">
-                    <img src="" alt="Risk"/>
-                </div>
-            </div>
-            <div id="map-menu-popup-select-ready">Ready</div>
-            <div id="map-menu-popup-select-exit">Exit</div>
-        </div>
-        `);
-        $("#map-menu-popup-select-map-1").click(function () {
-            map = ['war-world', 1];
-            $("#map-menu-popup-select-map-2").removeClass('active-background');
-            $("#map-menu-popup-select-map-1").addClass('active-background');
-        })
-        $("#map-menu-popup-select-map-2").click(function () {
-            map = ['risk-world', 2];
-            $("#map-menu-popup-select-map-1").removeClass('active-background');
-            $("#map-menu-popup-select-map-2").addClass('active-background');
-        })
-        $("#map-menu-popup-select-ready").click(async function () {
-            this.countries = buildMaps(map[1]);
-            this.map = new Map(this.countries, players);
-            this.round = new Round();
-            $("#map-menu-popup").detach("");
-            turn(this.countries, this.round, players, map[0]);
-        })
-        $("#map-menu-popup-select-exit").click(function () {
-            $("#map-menu-popup").detach("");
-        })
-    }
-    turn(countries, round, players, map) {
-        var turn = 0;
-        var localMap = map;
-        $(function () {
-            function owner() {
-                let json = {}
-                countries.forEach(country => {
-                    json[country.code] = country.color;
-                });
-                return json;
-            }
-            owner = owner();
-            var clicked = 0;
-            var fromCountry = '';
-            var map = new jvm.Map({
-                map: localMap,
-                container: $('#map'),
-                series: {
-                    regions: [{
-                        scale: {
-                            '1': '#E6EA72',
-                            '2': '#0071A4',
-                            '3': '#197796',
-                            '4': '#6bc1c4',
-                            '5': '#cdd100',
-                            '6': '#db5360',
-                            '7': '#bf3fff',
-                            '8': '#efae6e',
-                            '9': '#24b59c',
-                            '10': '#e567ce',
-                        },
-                        attribute: 'fill',
-                        values: owner,
-                    }]
-                },
-                regionLabelStyle: {
-                    initial: {
-                        fill: '#B90E32'
-                    },
-                    hover: {
-                        fill: 'black'
-                    }
-                },
-                labels: {
-                    regions: {
-                        render: function (code) {
-                            let status;
-                            countries.forEach(country => {
-                                if (country.code == code) {
-                                    status = country.status();
-                                }
-                            });
-                            return status;
-                        }
-                    }
-                },
-                onRegionLabelShow: function (e, el, code) {
-                    countries.forEach(country => {
-                        if (country.code == code) {
-                            el.html(el.html() + country.status());
-                        }
-                    });
-                },
-                onRegionTipShow: function (e, el, code) {
-                    countries.forEach(country => {
-                        if (country.code == code) {
-                            el.html(el.html() + ' (' + country.owner.name + ' - ' + country.status() + ')');
-                        }
-                    });
-                },
-                onRegionClick: function (event, code) {
-                    countries.forEach(country => {
-                        if (country.code == code) {
-                            if (turn == 1) {
-                                if (clicked == 1 && fromCountry == country) {
-                                    map.clearSelectedRegions()
-                                    var resetClicked = 0;
-                                }
-                                if (clicked != 1 || fromCountry == '') {
-                                    country.borders.forEach(borderCountry => {
-                                        if (borderCountry.owner != country.owner) {
-                                            map.regions[code].element.config.style.selected.fill = "#808080";
-                                            map.setSelectedRegions(code);
-                                            map.regions[borderCountry.code].element.config.style.selected.fill = "#E5E5E5";
-                                            map.setSelectedRegions(borderCountry.code);
-                                        }
-                                    });
-                                    clicked = 1;
-                                    fromCountry = country;
-                                }
-                                if (fromCountry != '') {
-                                    if (fromCountry != country && fromCountry != '') {
-                                        const { status, message } = fromCountry.atack(country);
-                                        if (status == true) {
-                                            let json = {}
-                                            countries.forEach(country => {
-                                                json[country.code] = country.color;
-                                            });
-                                            owner = json;
-                                            map.series.regions[0].setValues(owner);
-                                            $("text[data-code=" + country.code + "]").text(country.status());
-                                            $("text[data-code=" + fromCountry.code + "]").text(fromCountry.status());
-                                            map.clearSelectedRegions()
-                                            resetClicked = 0;
-                                        } if (status == false) {
-                                            $("#map").append(`
-                                            <div id="map-menu-popup">
-                                                <div id="map-menu-popup-add"><a>` + message + `</a></div>                                            
-                                                <div id="map-menu-popup-add-exit">Exit</div>
-                                            </div>
-                                            `);
-                                            $("#map-menu-popup-add-exit").click(function () {
-                                                resetClicked = 0;
-                                                $("#map-menu-popup").detach("");
-                                            })
-                                        }
-                                    }
-                                }
-                                if (resetClicked == 0) {
-                                    fromCountry = '';
-                                    clicked = 0;
-                                }
-                            }
-                            if (turn == 0) {
-                                $("#map").append(`
-                                <div id="map-menu-popup">
-                                    <div id="map-menu-popup-add">Add to ` + country.name + `</div>
-                                    <div id="map-menu-popup-max">Up to ` + country.owner.troops + `</div>
-                                    <div>
-                                        <input type="number" name="map-menu-popup-add-input">
-                                    </div>
-                                    <div id="map-menu-popup-add-add">Add</div>
-                                    <div id="map-menu-popup-add-exit">Exit</div>
-                                </div>
-                                `);
-                                $("#map-menu-popup-add-add").click(function () {
-                                    let troops = $("input[type=number][name=map-menu-popup-add-input]").val()
-                                    if (troops <= 0) {
-                                        troops = 0;
-                                    }
-                                    if (troops <= country.owner.troops) {
-                                        country.addTrops(parseInt(troops));
-                                        country.owner.troops -= troops;
-                                        $("text[data-code=" + country.code + "]").text(country.status());
-                                        $("#map-menu-popup").detach("");
-                                    } else {
-                                        $("#map-menu-popup").append(`
-                                            <div id="map-menu-popup-add">You do not have that many</div>                                
-                                        `);
-                                    }
-                                })
-                                $("#map-menu-popup-add-exit").click(function () {
-                                    $("#map-menu-popup").detach("");
-                                })
-                            }
-                            if (turn == 3) {
-                                if (clicked == 1 && fromCountry == country) {
-                                    map.clearSelectedRegions()
-                                    var resetClicked = 0;
-                                }
-                                if (clicked != 1 || fromCountry == '') {
-                                    country.borders.forEach(borderCountry => {
-                                        if (borderCountry.owner == country.owner) {
-                                            map.regions[code].element.config.style.selected.fill = "#808080";
-                                            map.setSelectedRegions(code);
-                                            map.regions[borderCountry.code].element.config.style.selected.fill = "#E5E5E5";
-                                            map.setSelectedRegions(borderCountry.code);
-                                        }
-                                    });
-                                    clicked = 1;
-                                    fromCountry = country;
-                                }
-                                if (fromCountry != '') {
-                                    if (fromCountry != country) {
-                                        var fromCountryLocal = fromCountry;
-                                        $("#map").append(`
-                                        <div id="map-menu-popup">
-                                            <div id="map-menu-popup-reassing">Reassing to ` + country.name + `</div>
-                                            <div>
-                                                <input type="number" name="map-menu-popup-reassing-input">
-                                            </div>
-                                            <div id="map-menu-popup-reassing-reassing">Reassing</div>
-                                            <div id="map-menu-popup-reassing-exit">Exit</div>
-                                        </div>
-                                        `);
-                                        $("#map-menu-popup-reassing-reassing").click(function () {
-                                            let troops = $("input[type=number][name=map-menu-popup-reassing-input]").val()
-                                            const { status, message } = fromCountryLocal.reassignTrops(troops, country);
-                                            if (status == true) {
-                                                $("text[data-code=" + country.code + "]").text(country.status());
-                                                $("text[data-code=" + fromCountryLocal.code + "]").text(fromCountryLocal.status());
-                                                map.clearSelectedRegions()
-                                                $("#map-menu-popup").detach("");
-                                            }
-                                            if (status == false) {
-                                                $("#map-menu-popup").append(`
-                                                 <div id="map-menu-popup-add"><a>` + message + `</a></div>                                            
-                                                `);
-                                            }
-                                        })
-                                        $("#map-menu-popup-reassing-exit").click(function () {
-                                            map.clearSelectedRegions()
-                                            $("#map-menu-popup").detach("");
-                                        })
-                                        resetClicked = 0;
-                                    }
-                                }
-                                if (resetClicked == 0) {
-                                    fromCountry = '';
-                                    clicked = 0;
-                                }
-                            }
-                        }
-                    });
-                }
-            });
-        });
-        $("#map").append(`
-        <div id="map-menu">
-            <div id="map-menu-add"><a>Add</a></div>
-            <div id="map-menu-atack"><a>Atack</a></div>
-            <div id="map-menu-reassign"><a>Reassign</a></div>
-            <div id="map-menu-end"><a>End</a></div>
-        </div>
-        `);
-        $("#map-menu-add").click(function () {
-            //$("#map-menu").html("");
-            turn = 0;
-            $("#map-menu-reassign").removeClass('active');
-            $("#map-menu-atack").removeClass('active');
-            $("#map-menu-end").removeClass('active');
-            $("#map-menu-add").addClass('active');
-        });
-        $("#map-menu-atack").click(function () {
-            //$("#map-menu").html("");
-            turn = 1;
-            $("#map-menu-add").removeClass('active');
-            $("#map-menu-reassign").removeClass('active');
-            $("#map-menu-end").removeClass('active');
-            $("#map-menu-atack").addClass('active');
-        });
-        $("#map-menu-reassign").click(function () {
-            //$("#map-menu").html("");
-            turn = 3;
-            $("#map-menu-add").removeClass('active');
-            $("#map-menu-atack").removeClass('active');
-            $("#map-menu-end").removeClass('active');
-            $("#map-menu-reassign").addClass('active');
-        });
-        $("#map-menu-end").click(function () {
-            round.nextRound(players, countries);
-            $("#map-menu-add").removeClass('active');
-            $("#map-menu-atack").removeClass('active');
-            $("#map-menu-reassign").removeClass('active');
-            $("#map-menu-end").addClass('active');
-
-        });
-        $("#map").append(`
-        <div id="map-players">
-            <div id="map-players-player-1">Player 1</div>
-            <div id="map-players-player-2">Player 2</div>
-            <div id="map-players-player-3">Player 3</div>
-        </div>
-        `);
-        $("#map").append(`
-        <div id="map-settings">
-            <div id="map-settings-button">Settings</div>
-        </div>
-        `);
-        $("#map-settings-button").click(function () {
-            $("#map").append(`
-            <div id="map-settings-popup">
-                <div>Player Colors</div>
-                <div>
-                    <div>Color 1</div>
-                    <input type="number" name="map-settings-color-1">
-                </div>
-                <div>
-                    <div>Color 2</div>
-                    <input type="number" name="map-settings-color-1">
-                </div>
-                <div>
-                    <div>Color 3</div>
-                    <input type="number" name="map-settings-color-1">
-                </div>
-                <div>
-                    <div>Color 4</div>
-                    <input type="number" name="map-settings-color-1">
-                </div>
-                <div>
-                    <div>Color 5</div>
-                    <input type="number" name="map-settings-color-1">
-                </div>
-                <div>
-                    <div>Color 6</div>
-                    <input type="number" name="map-settings-color-1">
-                </div>
-                <div>
-                    <div>Color 7</div>
-                    <input type="number" name="map-settings-color-1">
-                </div>
-                <div>
-                    <div>Color 8</div>
-                    <input type="number" name="map-settings-color-1">
-                </div>
-                <div>
-                    <div>Color 9</div>
-                    <input type="number" name="map-settings-color-1">
-                </div>
-                <div>
-                    <div>Color 10</div>
-                    <input type="number" name="map-settings-color-1">
-                </div>
-                <div id="map-settings-popup-update">Update</div>
-                <div id="map-settings-popup-exit">Exit</div>
-            </div>
-            `);
-            $("#map-settings-popup-exit").click(function () {
-                $("#map-settings-popup").detach("");
-            })
-        });
-        $("#map").append(`
-        <div id="map-player">
-            <div id="map-player-total-troops">Total troops</div>
-            <div id="map-player-territories">Territories</div>
-            <div id="map-player-cards">Cards</div>
-        </div>
-        `);
-    }
-}
-
-const game = new Game()
+    case 'trade':
+      modal.close()
+      return request({ type: action })
+    case 'less':
+      amount(-1)
+      break
+    case 'more':
+      amount(1)
+      break
+    case 'max':
+      amount(Infinity)
+      break
+    case 'transferPanel':
+      transferPanel()
+      break
+    case 'transfer':
+    case 'place':
+    case 'move':
+      amount(0)
+      return request({ type: action, count, from: source, to: action === 'place' ? source : destination })
+    case 'attack':
+    case 'all':
+      return request({ type: 'attack', from: source, to: destination, all: action === 'all' })
+    case 'next':
+    case 'bot':
+    case 'start':
+    case 'rematch':
+      return request({ type: action })
+  }
+})
+const initial = codeFromURL()
+const suggestedName = new URLSearchParams(location.hash.slice(1)).get('nome')
+home(!!initial, initial, suggestedName?.slice(0, 20) || undefined)
+if (suggestedName) history.replaceState(null, '', location.pathname + location.search)
+if (initial && sessionStorage[key(initial)])
+  request({ type: 'state', code: initial, token: sessionStorage[key(initial)] })
+setInterval(updateClock, 500)
+pollState()

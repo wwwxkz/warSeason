@@ -1,0 +1,44 @@
+services:
+  # Repair ownership on previously created named volumes, without running the game as root.
+  preparar-volume:
+    image: node:22-alpine
+    user: "0:0"
+    entrypoint: ["sh", "-ec"]
+    command:
+      - |
+        chown node:node /app/data
+        chmod 700 /app/data
+        find /app/data -maxdepth 1 -type f -name '??????.json' -exec chown node:node {} +
+        find /app/data -maxdepth 1 -type f -name '??????.json' -exec chmod 600 {} +
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    cap_add: [CHOWN, FOWNER, DAC_OVERRIDE]
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - partidas:/app/data
+  warseason:
+    depends_on:
+      preparar-volume:
+        condition: service_completed_successfully
+    environment:
+      DATA_DIR: /app/data
+    build: .
+    init: true
+    restart: unless-stopped
+    ports:
+      - "${WAR_PORT:-8080}:3000"
+    volumes:
+      - partidas:/app/data
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1))"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+volumes:
+  partidas:
