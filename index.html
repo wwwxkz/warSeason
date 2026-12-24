@@ -2,24 +2,28 @@
 <html lang="pt-BR">
   <head>
     <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <meta name="theme-color" content="#111e2b" />
+    <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
+    <meta name="theme-color" content="#fffdf4" />
     <title>War Season · Estratégia e conquista</title>
     <link rel="icon" href="assets/crest.svg" />
-    <link rel="preload" as="image" href="assets/battle.webp" />
-    <link rel="stylesheet" href="assets/jvectormap/jquery-jvectormap-2.0.5.css" />
     <link rel="stylesheet" href="style.css" />
-    <script defer src="assets/jvectormap/jquery.js"></script>
-    <script defer src="assets/jvectormap/jquery-jvectormap-2.0.5.min.js"></script>
-    <script defer src="assets/jvectormap/maps/war-world.js"></script>
-    <script defer src="assets/jvectormap/maps/risk-world.js"></script>
+    <script defer src="assets/three/three.min.js"></script>
+    <script defer src="board.js"></script>
     <script type="module" src="script.js"></script>
   </head>
-  <body class="home">
-    <header id="tools"></header>
-    <main id="app"></main>
+  <body data-screen="home">
+    <header id="top"></header>
+    <div id="table">
+      <main id="play">
+        <div id="stage" role="img" aria-label="Tabuleiro do mundo com as tropas de cada jogador"></div>
+        <div id="hud"></div>
+        <div id="toast" role="status" hidden></div>
+      </main>
+      <aside id="side"></aside>
+    </div>
+    <footer id="dock"></footer>
+    <section id="panel"></section>
     <dialog id="modal" aria-labelledby="modal-title"></dialog>
-    <div id="notice" role="status" hidden></div>
     <div id="offline" role="alert" hidden>Reconectando à sala…</div>
     <noscript>Ative o JavaScript para jogar War Season.</noscript>
   </body>

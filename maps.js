@@ -108,31 +108,27 @@ const americas = build(
     return [code, t.name, t.neighbors.filter((n) => codes.indexOf(n) > i).join(' ')]
   }),
 )
-export const maps = { world, classic, americas }
-
-if (typeof window !== 'undefined') {
-  // Merge islands from the original vector drawing into clickable territories.
-  const { paths } = window.jvm.Map.maps[world.vector]
-  for (const [code, group] of Object.entries({
-    SM: ['path2019', 'path1981'],
-    NG: ['path1953'],
-    IG: ['path1697'],
-    JP: ['path1591', 'path1429'],
-    AR: ['path283'],
-  })) {
-    paths[code] ??= { path: '' }
-    for (const fragment of group) {
-      paths[code].path += ' ' + paths[fragment].path.replace(/^m/, 'M')
-      delete paths[fragment]
-    }
-  }
-  window.jQuery.fn.vectorMap('addMap', americas.vector, {
-    width: 265,
-    height: 350,
-    paths: Object.fromEntries(codes.map((code) => [code, { ...paths[code] }])),
-  })
-  for (const m of Object.values(maps)) {
-    for (const [code, t] of Object.entries(m.territories))
-      window.jvm.Map.maps[m.vector].paths[code].name = t.name
-  }
+const continent = (name, bonus, codes) => ({ name, bonus, territories: codes.split(' ') })
+world.continents = {
+  northAmerica: continent('América do Norte', 5, 'MX CA NY LB VA OT MK AK GR'),
+  southAmerica: continent('América do Sul', 2, 'AR BR CO PE'),
+  europe: continent('Europa', 5, 'IS IG FR AL PO MS SC'),
+  africa: continent('África', 3, 'AG EG SU CG AS MG'),
+  asia: continent('Ásia', 7, 'SB VD CN JP VI ID OM AA OK DD MO TC'),
+  oceania: continent('Oceania', 2, 'AU SM BO NG'),
 }
+classic.continents = {
+  northAmerica: continent('América do Norte', 5, 'CA WUS EUS QC ON AB AK NWT GL'),
+  southAmerica: continent('América do Sul', 2, 'CO AR BR PE'),
+  europe: continent('Europa', 5, 'UK SC NE SE WE GB IL'),
+  africa: continent('África', 3, 'NA EG CG EA SA MG'),
+  asia: continent('Ásia', 7, 'SB UR AF YK KC IR MO JP CN ID ME SM'),
+  oceania: continent('Oceania', 2, 'WA EAS IS NG'),
+}
+// The small map needs more than two continents for a two-continent mission to make sense.
+americas.continents = {
+  arctic: continent('América Ártica', 2, 'AK MK GR LB'),
+  northAmerica: continent('América do Norte', 3, 'VA OT CA NY MX'),
+  southAmerica: continent('América do Sul', 2, 'AR BR CO PE'),
+}
+export const maps = { world, classic, americas }

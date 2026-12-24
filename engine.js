@@ -1,18 +1,31 @@
 import { maps } from './maps.js'
 
-const types = ['Infantaria', 'Cavalaria', 'Artilharia']
+export const units = { i: { cost: 1, name: 'soldado' }, t: { cost: 3, name: 'tanque' }, g: { cost: 2, name: 'artilharia' } }
+const kinds = ['i', 't', 'g']
+const diceOrder = ['t', 'i', 'g']
+const lossOrder = ['i', 'g', 't']
+const strength = (t) => t.i + t.g + 2.5 * t.t - (t.hurt ? 1 : 0)
+
 const pick = (list) => list[Math.floor(Math.random() * list.length)]
+const die = () => 1 + Math.floor(Math.random() * 6)
 const get = (room, id) => room.players.find((p) => p.id === id)
 const group = (room, id) => (room.settings.teams ? get(room, id).team : id)
 const countries = (g, id) => Object.keys(g.territories).filter((c) => g.territories[c].owner === id)
 const adjacent = (room, code) => maps[room.map].territories[code].neighbors
 const label = (room, code) => maps[room.map].territories[code].name
+const continents = (room) => Object.entries(maps[room.map].continents)
 function requireRule(ok, message) {
   if (!ok) throw new Error(message)
 }
 function log(g, text) {
   g.log.push(text)
   if (g.log.length > 60) g.log.shift()
+}
+function emit(room, type, data = {}) {
+  // The sequence lives in the room so it keeps increasing across rematches.
+  room.seq = (room.seq || 0) + 1
+  room.game.events.push({ seq: room.seq, type, ...data })
+  if (room.game.events.length > 80) room.game.events.shift()
 }
 function enemies(room, a, b) {
   return (
@@ -26,6 +39,128 @@ function shuffle(list) {
     ;[list[i], list[j]] = [list[j], list[i]]
   }
   return list
+}
+
+// Keeps the derived fields of a territory consistent after any change.
+function sync(t) {
+  t.troops = t.i + t.t + t.g
+  if (!t.t) t.hurt = false
+}
+// One hit on a stack: soldiers first, then artillery, tanks last. A tank needs two hits.
+function hit(t) {
+  const kind = lossOrder.find((k) => t[k])
+  if (kind === 't' && !t.hurt) {
+    t.hurt = true
+    return { lost: null, damaged: true }
+  }
+  t[kind]--
+  if (kind === 't') t.hurt = false
+  sync(t)
+  return { lost: kind, damaged: false }
+}
+function moveUnits(source, target, list) {
+  const total = kinds.reduce((sum, k) => sum + list[k], 0)
+  requireRule(kinds.every((k) => list[k] <= source[k]) && total < source.troops, 'Deixe pelo menos uma unidade na origem.')
+  // The damaged tank stays behind unless every tank leaves.
+  const carry = source.hurt && list.t > 0 && list.t === source.t
+  for (const k of kinds) {
+    source[k] -= list[k]
+    target[k] += list[k]
+  }
+  if (carry) {
+    source.hurt = false
+    target.hurt = true
+  }
+  sync(source)
+  sync(target)
+}
+function readUnits(list) {
+  requireRule(list && typeof list === 'object', 'Informe as unidades.')
+  const result = {}
+  for (const k of kinds) {
+    result[k] = list[k] ?? 0
+    requireRule(Number.isSafeInteger(result[k]) && result[k] >= 0, 'Quantidade de unidades inválida.')
+  }
+  return result
+}
+
+function createDeck(room) {
+  const cards = shuffle(Object.keys(maps[room.map].territories)).map((territory, i) => ({
+    territory,
+    kind: kinds[i % 3],
+  }))
+  return shuffle([...cards, { territory: null, kind: 'x' }, { territory: null, kind: 'x' }])
+}
+function draw(g) {
+  if (!g.deck.length) g.deck = shuffle(g.discard.splice(0))
+  return g.deck.pop()
+}
+export function validTrade(cards) {
+  if (cards.length !== 3) return false
+  const plain = cards.map((c) => c.kind).filter((k) => k !== 'x')
+  const different = new Set(plain).size
+  return plain.length < 3 || different === 1 || different === 3
+}
+export function findTrade(cards) {
+  for (let a = 0; a < cards.length; a++)
+    for (let b = a + 1; b < cards.length; b++)
+      for (let c = b + 1; c < cards.length; c++)
+        if (validTrade([cards[a], cards[b], cards[c]])) return [a, b, c]
+  return null
+}
+const nextValue = (value) => (value < 12 ? value + 2 : value === 12 ? 15 : value + 5)
+
+function holdGoal(need) {
+  return { type: 'hold', need }
+}
+function describe(room, mission) {
+  const end = ' até o fim da rodada.'
+  if (mission.type === 'continents') {
+    const [a, b] = mission.keys.map((key) => maps[room.map].continents[key].name)
+    return 'Conquiste ' + a + ' e ' + b + end
+  }
+  if (mission.type === 'eliminate') return 'Elimine o exército de ' + get(room, mission.target).name + end
+  if (mission.type === 'fortified')
+    return 'Tenha ' + mission.need + ' territórios com pelo menos 2 unidades em cada' + end
+  return 'Domine ' + mission.need + ' territórios' + end
+}
+function createMission(room, side) {
+  const g = room.game
+  const map = maps[room.map]
+  const size = Object.keys(map.territories).length
+  const mine = (code) => group(room, g.territories[code].owner) === side
+  const initial = Object.keys(map.territories).filter(mine).length
+  const { mode } = room.settings
+  if (mode === 'world') return holdGoal(size)
+  if (mode === 'quick') return holdGoal(Math.min(size, initial + 3))
+  const target = (ratio, extra) =>
+    Math.min(size, Math.max(initial + Math.ceil(size * extra), Math.ceil(size * ratio)))
+  const hold = target(24 / 42, 0.12)
+  const pairs = []
+  const list = continents(room)
+  for (let a = 0; a < list.length; a++)
+    for (let b = a + 1; b < list.length; b++) {
+      const codes = [...list[a][1].territories, ...list[b][1].territories]
+      if (codes.length >= size * 0.25 && codes.length <= size * 0.7 && !codes.every(mine))
+        pairs.push([list[a][0], list[b][0]])
+    }
+  const rivals = room.players.filter((p) => group(room, p.id) !== side)
+  const options = ['hold', 'fortified']
+  if (pairs.length) options.push('continents')
+  // With only two sides, eliminating a rival is just world domination.
+  if (new Set(room.players.map((p) => group(room, p.id))).size > 2) options.push('eliminate')
+  switch (pick(options)) {
+    case 'continents':
+      return { type: 'continents', keys: pick(pairs) }
+    case 'fortified':
+      return { type: 'fortified', need: target(0.48, 0.1) }
+    case 'eliminate': {
+      const rival = pick(rivals).id
+      return { type: 'eliminate', target: rival, need: countries(g, rival).length, fallback: hold }
+    }
+    default:
+      return holdGoal(hold)
+  }
 }
 
 export function startGame(room) {
@@ -42,41 +177,34 @@ export function startGame(room) {
     contenders: [],
     log: [],
     event: null,
+    events: [],
+    deck: createDeck(room),
+    discard: [],
+    tradeValue: 4,
+    placed: [],
+    barraged: [],
   })
-  const deck = shuffle(Object.keys(maps[room.map].territories))
-  deck.forEach((code, i) => {
-    g.territories[code] = { owner: room.players[i % room.players.length].id, troops: 3 }
+  const codes = shuffle(Object.keys(maps[room.map].territories))
+  codes.forEach((code, i) => {
+    g.territories[code] = { owner: room.players[i % room.players.length].id, i: 3, t: 0, g: 0, troops: 3, hurt: false }
   })
-  // No side can win on the initial deal, even with uneven teams on the small map.
-  const goals = new Map()
+  const missions = new Map()
   for (const { id } of room.players) {
     const side = group(room, id)
-    if (!goals.has(side)) {
-      const initial = deck.filter((c) => group(room, g.territories[c].owner) === side).length
-      const fortified = !['world', 'quick'].includes(room.settings.mode) && Math.random() < 0.5
-      const needed =
-        room.settings.mode === 'world'
-          ? deck.length
-          : room.settings.mode === 'quick'
-            ? Math.min(deck.length, initial + 3)
-            : Math.min(
-                deck.length,
-                Math.max(
-                  initial + Math.ceil(deck.length * 0.12),
-                  Math.ceil(deck.length * (fortified ? 0.48 : 24 / 42)),
-                ),
-              )
-      const goal =
-        'Domine ' +
-        needed +
-        ' territórios' +
-        (fortified ? ' com pelo menos 2 tropas em cada' : '') +
-        ' até o fim da rodada.'
-      goals.set(side, { goal, needed, minimum: fortified ? 2 : 1 })
-    }
-    g.players[id] = { ...goals.get(side), reserve: 0, cards: [] }
+    if (!missions.has(side)) missions.set(side, createMission(room, side))
+    const mission = structuredClone(missions.get(side))
+    g.players[id] = { goal: describe(room, mission), progress: { have: 0, need: 0 }, mission, reserve: 0, cards: [] }
   }
+  checkGoals(room)
   begin(room, room.players[0].id)
+}
+
+export function reinforcements(room, id) {
+  const g = room.game
+  const bonus = continents(room)
+    .filter(([, c]) => c.territories.every((code) => g.territories[code].owner === id))
+    .reduce((sum, [, c]) => sum + c.bonus, 0)
+  return Math.max(3, Math.floor(countries(g, id).length / 3)) + bonus
 }
 
 function begin(room, id) {
@@ -85,9 +213,30 @@ function begin(room, id) {
   g.phase = 'reinforce'
   g.deadline = Date.now() + room.settings.seconds * 1000
   g.conquered = false
-  const gain = Math.max(3, Math.floor(countries(g, id).length / 3))
+  g.placed = []
+  g.barraged = []
+  g.strikes = 0
+  const gain = reinforcements(room, id)
   g.players[id].reserve += gain
+  emit(room, 'turn', { player: id, round: g.round })
   log(g, 'Rodada ' + g.round + ' · ' + get(room, id).name + ' recebeu ' + gain + ' reforços.')
+}
+
+function progress(room, id) {
+  const g = room.game
+  const { mission } = g.players[id]
+  const side = group(room, id)
+  const mine = Object.values(g.territories).filter((t) => group(room, t.owner) === side)
+  if (mission.type === 'continents') {
+    const codes = mission.keys.flatMap((key) => maps[room.map].continents[key].territories)
+    return { have: codes.filter((c) => group(room, g.territories[c].owner) === side).length, need: codes.length }
+  }
+  if (mission.type === 'eliminate') {
+    const left = countries(g, mission.target).length
+    return { have: Math.max(0, mission.need - left), need: mission.need }
+  }
+  if (mission.type === 'fortified') return { have: mine.filter((t) => t.troops >= 2).length, need: mission.need }
+  return { have: mine.length, need: mission.need }
 }
 
 function checkGoals(room) {
@@ -96,8 +245,18 @@ function checkGoals(room) {
   g.contenders = room.players
     .filter(({ id }) => {
       const stats = g.players[id]
-      const own = all.filter((t) => group(room, t.owner) === group(room, id))
-      return own.length === all.length || own.filter((t) => t.troops >= stats.minimum).length >= stats.needed
+      const side = group(room, id)
+      // Someone else took the target: the mission turns into holding territories.
+      if (stats.mission.type === 'eliminate') {
+        const killer = g.players[stats.mission.target]?.eliminatedBy
+        if (killer && group(room, killer) !== side) {
+          stats.mission = holdGoal(stats.mission.fallback)
+          stats.goal = describe(room, stats.mission)
+        }
+      }
+      stats.progress = progress(room, id)
+      const own = all.filter((t) => group(room, t.owner) === side).length
+      return own > 0 && (own === all.length || stats.progress.have >= stats.progress.need)
     })
     .map((p) => p.id)
 }
@@ -108,35 +267,43 @@ function worldEvent(room) {
   if (!room.settings.events || Math.random() > 0.55) return
   const code = pick(Object.keys(g.territories))
   const region = label(room, code)
-  switch (pick(['war', 'pandemic', 'wave', 'aid'])) {
+  const kind = pick(['war', 'pandemic', 'wave', 'aid'])
+  switch (kind) {
     case 'war':
-      g.territories[code].troops += 3
-      g.event = 'Mobilização de guerra · ' + region + ' recebeu 3 tropas.'
+      g.territories[code].i += 3
+      sync(g.territories[code])
+      g.event = 'Mobilização de guerra · ' + region + ' recebeu 3 soldados.'
       break
     case 'pandemic':
-      for (const t of Object.values(g.territories)) if (t.troops >= 4) t.troops--
-      g.event = 'Pandemia · Territórios com 4 ou mais tropas perderam uma.'
+      for (const t of Object.values(g.territories)) if (t.troops >= 4) hit(t)
+      g.event = 'Pandemia · Territórios com 4 ou mais unidades sofreram uma baixa.'
       break
     case 'wave':
       for (const key of [code, ...adjacent(room, code)]) {
         const t = g.territories[key]
-        t.troops = Math.max(1, t.troops - 1)
+        if (t.troops > 1) hit(t)
       }
-      g.event = 'Tsunami · ' + region + ' e seus vizinhos perderam uma tropa onde havia mais de uma.'
+      g.event = 'Tsunami · ' + region + ' e seus vizinhos sofreram uma baixa onde havia mais de uma unidade.'
       break
     case 'aid':
       for (const p of room.players) if (countries(g, p.id).length) g.players[p.id].reserve += 2
-      g.event = 'Ajuda internacional · Mais 2 reforços para cada exército ativo.'
+      g.event = 'Ajuda internacional · Mais 2 pontos de reforço para cada exército ativo.'
   }
+  emit(room, 'world', { kind, territory: kind === 'war' || kind === 'wave' ? code : null, text: g.event })
   log(g, g.event)
 }
 
 function end(room) {
   const g = room.game
   g.pending = null
+  g.placed = []
   if (g.conquered) {
-    g.players[g.turn].cards.push(pick(types))
-    log(g, get(room, g.turn).name + ' ganhou uma carta.')
+    const card = draw(g)
+    if (card) {
+      g.players[g.turn].cards.push(card)
+      emit(room, 'card', { player: g.turn })
+      log(g, get(room, g.turn).name + ' ganhou uma carta.')
+    }
   }
   checkGoals(room)
   const current = room.players.findIndex((p) => p.id === g.turn)
@@ -147,6 +314,7 @@ function end(room) {
     g.winners = [...g.contenders]
     g.phase = 'finished'
     g.deadline = null
+    emit(room, 'victory', { players: [...g.winners] })
     log(g, 'Vitória de ' + g.winners.map((id) => get(room, id).name).join(' e ') + '.')
     return
   }
@@ -165,12 +333,38 @@ export function timeout(room) {
   end(room)
 }
 
-function trade(cards) {
-  const trio = types.find((type) => cards.filter((c) => c === type).length >= 3)
-  const cost = trio ? [trio, trio, trio] : types
-  if (!cost.every((c) => cards.includes(c))) return false
-  for (const c of cost) cards.splice(cards.indexOf(c), 1)
-  return true
+function trade(room, id, indexes) {
+  const g = room.game
+  const stats = g.players[id]
+  requireRule(
+    Array.isArray(indexes) &&
+      indexes.length === 3 &&
+      new Set(indexes).size === 3 &&
+      indexes.every((i) => Number.isInteger(i) && i >= 0 && i < stats.cards.length),
+    'Escolha três cartas da sua mão.',
+  )
+  const cards = indexes.map((i) => stats.cards[i])
+  requireRule(validTrade(cards), 'É preciso ter três cartas iguais ou uma de cada tipo.')
+  stats.cards = stats.cards.filter((_, i) => !indexes.includes(i))
+  g.discard.push(...cards)
+  const value = g.tradeValue
+  g.tradeValue = nextValue(value)
+  stats.reserve += value
+  const territory = cards.map((c) => c.territory).find((c) => c && g.territories[c].owner === id) ?? null
+  if (territory) {
+    g.territories[territory].i += 2
+    sync(g.territories[territory])
+  }
+  emit(room, 'trade', { player: id, value, territory })
+  log(
+    g,
+    get(room, id).name +
+      ' trocou cartas por ' +
+      value +
+      ' pontos de reforço' +
+      (territory ? ' e 2 soldados em ' + label(room, territory) : '') +
+      '.',
+  )
 }
 
 function diplomacy(room, id, a) {
@@ -203,36 +397,107 @@ function diplomacy(room, id, a) {
   log(g, sender.name + ' e ' + recipient.name + ' firmaram aliança até a rodada ' + until + '.')
 }
 
-const dice = (n) =>
-  Array.from({ length: Math.min(3, n) }, () => 1 + Math.floor(Math.random() * 6)).sort((a, b) => b - a)
+// The weakest unit is the one that always stays behind in the origin.
+function attackers(t) {
+  const pool = { i: t.i, t: t.t, g: t.g }
+  pool[lossOrder.find((k) => pool[k])]--
+  return pool
+}
+function diceUnits(pool) {
+  return diceOrder.flatMap((k) => Array(Math.min(3, pool[k])).fill(k)).slice(0, 3)
+}
+function roll(pool, bonus) {
+  return diceUnits(pool)
+    .map((k) => {
+      const d = die()
+      return { k, d, v: d + (bonus && k === 't' ? 1 : 0) }
+    })
+    .sort((a, b) => b.v - a.v)
+}
+
+function barrage(room, from, to) {
+  const g = room.game
+  const target = g.territories[to]
+  const shots = g.territories[from].g * 3
+  let hits = 0
+  for (let n = 0; n < shots && target.troops; n++) {
+    const value = die()
+    const landed = value >= 5
+    const result = landed ? hit(target) : { lost: null, damaged: false }
+    if (landed) hits++
+    emit(room, 'barrage', { from, to, player: g.turn, roll: value, hit: landed, ...result })
+  }
+  if (shots) log(g, 'Artilharia de ' + label(room, from) + ' acertou ' + hits + ' disparo(s) em ' + label(room, to) + '.')
+}
+
+function strike(room, from, to) {
+  const g = room.game
+  const origin = g.territories[from],
+    target = g.territories[to]
+  const a = roll(attackers(origin), true),
+    d = roll(target, false)
+  const result = { lostA: [], lostD: [], damagedA: false, damagedD: false }
+  for (let i = 0; i < Math.min(a.length, d.length); i++) {
+    const won = a[i].v > d[i].v
+    const { lost, damaged } = hit(won ? target : origin)
+    if (lost) result[won ? 'lostD' : 'lostA'].push(lost)
+    if (damaged) result[won ? 'damagedD' : 'damagedA'] = true
+  }
+  result.damagedA &&= origin.hurt
+  result.damagedD &&= target.hurt
+  emit(room, 'dice', { from, to, player: g.turn, defender: target.owner, a, d, ...result })
+  log(
+    g,
+    label(room, from) + ' [' + a.map((x) => x.v).join(', ') + '] × ' + label(room, to) + ' [' + d.map((x) => x.v).join(', ') + '].',
+  )
+}
+
 function battle(room, from, to, all) {
   const g = room.game
   const origin = g.territories[from],
     target = g.territories[to]
   const loser = target.owner
   requireRule(enemies(room, g.turn, loser), 'Não é possível atacar um aliado ou seu próprio território.')
-  do {
-    const a = dice(origin.troops - 1),
-      d = dice(target.troops)
-    for (let i = 0; i < Math.min(a.length, d.length); i++) {
-      if (a[i] > d[i]) target.troops--
-      else origin.troops--
-    }
-    log(g, label(room, from) + ' [' + a.join(', ') + '] × ' + label(room, to) + ' [' + d.join(', ') + '].')
-  } while (all && origin.troops > 1 && target.troops)
+  g.strikes++
+  if (!g.barraged.includes(from)) {
+    g.barraged.push(from)
+    barrage(room, from, to)
+  }
+  while (target.troops) {
+    strike(room, from, to)
+    if (!all || origin.troops < 2) break
+  }
   if (target.troops) return
-  target.troops = 1
   target.owner = g.turn
-  origin.troops--
   g.conquered = true
-  if (origin.troops > 1) g.pending = { from, to, max: origin.troops - 1 }
+  const first = diceUnits(attackers(origin))[0]
+  const moved = { i: 0, t: 0, g: 0, [first]: 1 }
+  moveUnits(origin, target, moved)
+  emit(room, 'conquer', { from, to, player: g.turn, prev: loser, units: moved })
   log(g, get(room, g.turn).name + ' conquistou ' + label(room, to) + '!')
+  if (origin.troops > 1) {
+    const max = {}
+    for (const k of kinds) max[k] = Math.min(origin[k], origin.troops - 1)
+    g.pending = { from, to, max }
+  }
   if (!countries(g, loser).length) {
+    g.players[loser].eliminatedBy = g.turn
     g.players[g.turn].cards.push(...g.players[loser].cards.splice(0))
     g.offers = g.offers.filter((o) => o.to !== loser && o.from !== loser)
     g.alliances = g.alliances.filter((o) => o.to !== loser && o.from !== loser)
+    emit(room, 'eliminated', { player: loser })
     log(g, get(room, loser).name + ' foi eliminado.')
   }
+}
+
+// Number of steps (1 or 2) for a regroup, or 0 when the destination is out of reach.
+export function distance(room, from, to, id) {
+  if (from === to) return 0
+  if (adjacent(room, from).includes(to)) return 1
+  const through = adjacent(room, from).some(
+    (mid) => room.game.territories[mid].owner === id && adjacent(room, mid).includes(to),
+  )
+  return through ? 2 : 0
 }
 
 export function act(room, id, a) {
@@ -241,83 +506,188 @@ export function act(room, id, a) {
   if (['offer', 'reply'].includes(a.type)) return diplomacy(room, id, a)
   requireRule(g.turn === id, 'Aguarde a sua vez.')
   const stats = g.players[id]
-  const valid = (max) => Number.isSafeInteger(a.count) && a.count > 0 && a.count <= max
   const own = (code) =>
     typeof code === 'string' && Object.hasOwn(g.territories, code) && g.territories[code].owner === id
+  const mustTrade = () => stats.cards.length >= 5
   if (g.pending) {
-    const { from, to, max } = g.pending
-    requireRule(
-      a.type === 'transfer' && (a.count === 0 || valid(max)),
-      'Confirme quantas tropas extras enviar.',
-    )
-    g.territories[from].troops -= a.count
-    g.territories[to].troops += a.count
+    const { from, to } = g.pending
+    requireRule(a.type === 'transfer', 'Confirme quantas unidades extras enviar.')
+    const list = readUnits(a.units)
+    moveUnits(g.territories[from], g.territories[to], list)
     g.pending = null
+    if (kinds.some((k) => list[k])) emit(room, 'transfer', { from, to, player: id, units: list })
   } else if (g.phase === 'reinforce') {
-    if (a.type === 'trade') {
-      requireRule(trade(stats.cards), 'É preciso ter três cartas iguais ou uma de cada tipo.')
-      stats.reserve += 5
-      log(g, get(room, id).name + ' trocou cartas por 5 reforços.')
+    if (a.type === 'trade') trade(room, id, a.cards)
+    else if (a.type === 'undo') {
+      const last = g.placed.pop()
+      requireRule(last, 'Não há reforço para desfazer.')
+      const t = g.territories[last.to]
+      t[last.unit] -= last.count
+      sync(t)
+      stats.reserve += units[last.unit].cost * last.count
+    } else if (a.type === 'next') {
+      requireRule(!mustTrade(), 'Com 5 ou mais cartas é obrigatório trocar.')
+      g.phase = 'attack'
     } else {
       requireRule(
-        a.type === 'place' && own(a.to) && valid(stats.reserve),
-        'Distribua os reforços em territórios seus.',
+        a.type === 'place' &&
+          own(a.to) &&
+          Object.hasOwn(units, a.unit) &&
+          Number.isSafeInteger(a.count) &&
+          a.count > 0 &&
+          a.count * units[a.unit].cost <= stats.reserve,
+        'Distribua os reforços em territórios seus, dentro dos pontos disponíveis.',
       )
-      stats.reserve -= a.count
-      g.territories[a.to].troops += a.count
-      if (!stats.reserve) g.phase = 'attack'
+      stats.reserve -= a.count * units[a.unit].cost
+      g.territories[a.to][a.unit] += a.count
+      sync(g.territories[a.to])
+      g.placed.push({ to: a.to, unit: a.unit, count: a.count })
+      emit(room, 'place', { player: id, to: a.to, unit: a.unit, count: a.count })
+      if (!stats.reserve && !mustTrade()) g.phase = 'attack'
     }
   } else if (a.type === 'next') {
     if (g.phase === 'move') return end(room)
     g.phase = 'move'
-  } else {
+  } else if (g.phase === 'attack') {
+    requireRule(
+      a.type === 'attack' && (a.all === undefined || typeof a.all === 'boolean'),
+      'Ação de ataque inválida.',
+    )
     requireRule(
       own(a.from) && adjacent(room, a.from).includes(a.to),
       'Escolha uma origem sua e um destino vizinho.',
     )
-    const origin = g.territories[a.from]
-    requireRule(origin.troops > 1, 'Deixe pelo menos uma tropa na origem.')
-    if (g.phase === 'attack') {
-      requireRule(
-        a.type === 'attack' && (a.all === undefined || typeof a.all === 'boolean'),
-        'Ação de ataque inválida.',
-      )
-      battle(room, a.from, a.to, a.all)
-    } else {
-      requireRule(a.type === 'move' && own(a.to) && valid(origin.troops - 1), 'Movimento inválido.')
-      origin.troops -= a.count
-      g.territories[a.to].troops += a.count
-      log(g, get(room, id).name + ' moveu ' + a.count + ' tropa(s) para ' + label(room, a.to) + '.')
-      return end(room)
-    }
+    requireRule(g.territories[a.from].troops > 1, 'Deixe pelo menos uma unidade na origem.')
+    battle(room, a.from, a.to, a.all)
+  } else {
+    requireRule(a.type === 'move' && own(a.from) && own(a.to), 'Movimento inválido.')
+    const list = readUnits(a.units)
+    const steps = distance(room, a.from, a.to, id)
+    requireRule(steps && kinds.some((k) => list[k]), 'Escolha unidades e um destino ao alcance.')
+    requireRule(steps === 1 || (!list.i && !list.g), 'Só tanques avançam 2 territórios.')
+    moveUnits(g.territories[a.from], g.territories[a.to], list)
+    emit(room, 'move', { from: a.from, to: a.to, player: id, units: list })
+    const total = list.i + list.t + list.g
+    log(g, get(room, id).name + ' moveu ' + total + ' unidade(s) para ' + label(room, a.to) + '.')
+    return end(room)
   }
   checkGoals(room)
 }
 
-export function botTurn(room) {
-  const g = room.game,
-    id = g.turn,
-    stats = g.players[id]
-  const options = () =>
-    countries(g, id)
-      .flatMap((from) =>
-        adjacent(room, from)
-          .filter((to) => enemies(room, id, g.territories[to].owner))
-          .map((to) => ({ from, to, score: g.territories[from].troops - g.territories[to].troops })),
-      )
-      .sort((a, b) => b.score - a.score)
+const hostile = (room, id, code) =>
+  adjacent(room, code).filter((to) => enemies(room, id, room.game.territories[to].owner))
+
+// How much a bot wants a territory: its mission, continent bonuses and weak spots.
+function desire(room, id, code) {
+  const g = room.game
+  const { mission } = g.players[id]
+  const owner = g.territories[code].owner
+  let score = 0
+  for (const [key, continent] of continents(room)) {
+    if (!continent.territories.includes(code)) continue
+    const share = continent.territories.filter((c) => g.territories[c].owner === id).length / continent.territories.length
+    score += share * 3
+    if (continent.territories.every((c) => g.territories[c].owner === owner)) score += 2
+    if (mission.type === 'continents' && mission.keys.includes(key)) score += 4
+  }
+  if (mission.type === 'eliminate' && mission.target === owner) score += 4
+  return score
+}
+function attackOptions(room, id) {
+  const g = room.game
+  return countries(g, id)
+    .flatMap((from) =>
+      hostile(room, id, from).map((to) => {
+        const origin = g.territories[from]
+        const advantage = strength(origin) - 1 + origin.g - strength(g.territories[to])
+        return { from, to, advantage, score: advantage + desire(room, id, to) / 2 }
+      }),
+    )
+    .sort((a, b) => b.score - a.score)
+}
+
+function botPlace(room, id) {
+  const g = room.game
+  const { reserve } = g.players[id]
+  const options = attackOptions(room, id)
+  const to = options[0]?.from ?? pick(countries(g, id))
+  const t = g.territories[to]
+  let unit = 'i'
+  let count = reserve
+  if (reserve >= units.t.cost && t.t * 3 <= t.i) {
+    unit = 't'
+    count = Math.max(1, Math.floor(reserve / 6))
+  } else if (reserve >= units.g.cost && t.g * 4 <= t.i) {
+    unit = 'g'
+    count = Math.max(1, Math.floor(reserve / 8))
+  }
+  act(room, id, { type: 'place', to, unit, count })
+}
+
+// Every unit except the weakest one, which holds the territory.
+const spare = (t) => attackers(t)
+
+function botTransfer(room, id) {
+  const g = room.game
+  const { from, to } = g.pending
+  const origin = g.territories[from]
+  const front = hostile(room, id, to).length
+  const back = hostile(room, id, from).length
+  const list = spare(origin)
+  if (back && !front) for (const k of kinds) list[k] = 0
+  else if (back) for (const k of kinds) list[k] = Math.ceil(list[k] / 2)
+  act(room, id, { type: 'transfer', units: list })
+}
+
+// Sends idle troops from the interior towards the closest front.
+function botMove(room, id) {
+  const g = room.game
+  const mine = countries(g, id)
+  const depth = new Map(mine.filter((c) => hostile(room, id, c).length).map((c) => [c, 0]))
+  for (const [code, value] of depth)
+    for (const next of adjacent(room, code))
+      if (g.territories[next].owner === id && !depth.has(next)) depth.set(next, value + 1)
+  const idle = mine
+    .filter((c) => depth.get(c) > 0 && g.territories[c].troops > 1)
+    .sort((a, b) => strength(g.territories[b]) - strength(g.territories[a]))
+  for (const from of idle) {
+    const list = spare(g.territories[from])
+    if (list.t && depth.get(from) === 2) {
+      const front = mine.find((c) => depth.get(c) === 0 && distance(room, from, c, id) === 2)
+      if (front) return act(room, id, { type: 'move', from, to: front, units: { i: 0, t: list.t, g: 0 } })
+    }
+    const to = adjacent(room, from).find((c) => depth.get(c) === depth.get(from) - 1)
+    if (to) return act(room, id, { type: 'move', from, to, units: list })
+  }
+  act(room, id, { type: 'next' })
+}
+
+// Performs exactly one action for the current player so that humans can follow along.
+export function botStep(room) {
+  const g = room.game
+  if (g.phase === 'finished') return
+  const id = g.turn
+  const stats = g.players[id]
+  if (g.pending) return botTransfer(room, id)
   if (g.phase === 'reinforce') {
-    if (trade(stats.cards)) stats.reserve += 5
-    const to = options()[0]?.from || pick(countries(g, id))
-    act(room, id, { type: 'place', to, count: stats.reserve })
+    const cards = findTrade(stats.cards)
+    if (cards) return act(room, id, { type: 'trade', cards })
+    if (stats.reserve) return botPlace(room, id)
+    return act(room, id, { type: 'next' })
   }
-  // Bots also take over partially completed turns after a voluntary departure.
-  for (let i = 0; i < 6 && g.phase === 'attack'; i++) {
-    if (g.pending) act(room, id, { type: 'transfer', count: g.pending.max })
-    const best = options()[0]
-    if (!best || best.score < 1) break
-    act(room, id, { type: 'attack', from: best.from, to: best.to, all: true })
+  if (g.phase === 'attack') {
+    // The strike cap is only a safety net: every strike already costs somebody a unit.
+    const best = g.strikes < 60 && attackOptions(room, id).find(
+      ({ from, advantage }) => g.territories[from].troops > 1 && (advantage >= 1 || (advantage >= 0 && g.territories[from].troops > 5)),
+    )
+    if (best) return act(room, id, { type: 'attack', from: best.from, to: best.to })
+    return act(room, id, { type: 'next' })
   }
-  if (g.pending) act(room, id, { type: 'transfer', count: g.pending.max })
-  end(room)
+  botMove(room, id)
+}
+
+export function botTurn(room) {
+  const g = room.game
+  const { turn, round } = g
+  for (let i = 0; i < 500 && g.phase !== 'finished' && g.turn === turn && g.round === round; i++) botStep(room)
 }
