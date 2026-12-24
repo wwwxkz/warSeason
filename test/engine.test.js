@@ -31,6 +31,7 @@ function faces(t, ...values) {
 }
 const events = (g, type) => g.events.filter((e) => e.type === type)
 function toAttack(room) {
+  room.game.round = 2 // the first round is only for placing
   issue(room, 'next')
 }
 function invariant(g) {
@@ -78,6 +79,26 @@ test('Distribuição inicial e bônus de continente', () => {
   assert.equal(g.turn, '1')
   assert.equal(g.players[1].reserve, 3 + 2)
 })
+test('Primeira rodada só reforça, e cada tropa se move uma vez', () => {
+  const r = match('americas', 2),
+    g = r.game
+  issue(r, 'next')
+  assert.deepEqual([g.turn, g.phase], ['1', 'reinforce'])
+  issue(r, 'next')
+  assert.equal(g.round, 2)
+  issue(r, 'next')
+  set(g, 'BR', '0', 4)
+  set(g, 'AR', '0', 1)
+  const to = maps.americas.territories.AR.neighbors.find((c) => c !== 'BR')
+  set(g, to, '0', 1)
+  const units = { i: 2, t: 0, g: 0 }
+  issue(r, 'move', { from: 'BR', to: 'AR', units })
+  assert.deepEqual([g.turn, g.phase], ['0', 'move'])
+  assert.throws(() => issue(r, 'move', { from: 'AR', to, units: { i: 2, t: 0, g: 0 } }))
+  issue(r, 'move', { from: 'BR', to: 'AR', units: { i: 1, t: 0, g: 0 } })
+  issue(r, 'next')
+  assert.equal(g.turn, '1')
+})
 test('Compra de unidades por pontos, desfazer e passar guardando reserva', () => {
   const r = match('world', 2),
     g = r.game,
@@ -98,6 +119,7 @@ test('Compra de unidades por pontos, desfazer e passar guardando reserva', () =>
   assert.deepEqual([g.players[0].reserve, g.territories[to].troops], [10, 3])
   assert.equal(events(g, 'place').length, 2)
   issue(r, 'place', { to, unit: 'i', count: 1 })
+  g.round = 2
   issue(r, 'next')
   assert.equal(g.phase, 'attack')
   assert.equal(g.players[0].reserve, 9)
@@ -124,6 +146,7 @@ test('Batalha única: conquista, ocupação, dado da carta e tempo devolvido', (
   const before = g.deadline
   assert.throws(() => issue(r, 'attack', { from: 'BR', to: 'JP' }))
   for (const count of [0, 6, -1, 1.5, '2']) assert.throws(() => issue(r, 'attack', { from: 'BR', to: 'PE', count }))
+  g.taken = 2 // third conquest of the turn: the card is certain
   // Tank 6+1 and soldier 6 against 1, then 5 on the card die.
   faces(t, 6, 6, 1, 5)
   issue(r, 'attack', { from: 'BR', to: 'PE', count: 2 })
@@ -157,16 +180,18 @@ test('Artilharia: até 3 peças atiram, uma vez por origem no turno', (t) => {
   issue(r, 'attack', { from: 'BR', to: 'PE', count: 2 })
   assert.deepEqual(events(g, 'battle').map((e) => e.shots), [9, 0])
 })
-test('Uma carta por turno, e a terceira conquista dá uma carta de reforço', (t) => {
+test('Carta só na terceira conquista se a moeda da segunda falhar, e a terceira conquista dá uma carta de reforço', (t) => {
   const r = match(),
     g = r.game
   toAttack(r)
   for (const code of Object.keys(g.territories)) set(g, code, '1', 1)
   set(g, 'BR', '0', 20)
   const near = maps.world.territories.BR.neighbors.slice(0, 3)
-  for (const to of near) {
-    faces(t, 6, 6, 6, 1, 1)
+  for (const [n, to] of near.entries()) {
+    // On the second conquest the last face is the coin: 6 is a miss.
+    faces(t, 6, 6, 6, 1, ...(n === 1 ? [6] : [1]))
     issue(r, 'attack', { from: 'BR', to, count: 3 })
+    assert.equal(g.players[0].cards.length, n < 2 ? 0 : 1)
   }
   assert.equal(g.players[0].cards.length, 1)
   assert.equal(g.players[0].boosts, 1)
@@ -186,6 +211,7 @@ test('Só soldados: sem tanque nem artilharia, e toda carta é de soldado', (t) 
   toAttack(r)
   set(g, 'BR', '0', 5)
   set(g, 'PE', '1', 1)
+  g.taken = 2
   faces(t, 6, 6, 6, 1, 6)
   issue(r, 'attack', { from: 'BR', to: 'PE', count: 3 })
   assert.deepEqual(g.players[0].cards, [{ territory: 'PE', kind: 'i' }])
@@ -235,6 +261,7 @@ test('Trocas: regras, valor progressivo, bônus de território e troca obrigató
   assert.equal(g.phase, 'reinforce')
   issue(r, 'trade', { cards: [0, 1, 2] })
   assert.equal(events(g, 'trade').at(-1).territory, null)
+  g.round = 2
   issue(r, 'next')
   assert.equal(g.phase, 'attack')
 })
@@ -247,6 +274,7 @@ test('Eliminação entrega as cartas', (t) => {
   g.players[0].cards = [{ kind: 'i', territory: null }]
   g.players[1].cards = []
   toAttack(r)
+  g.taken = 2
   faces(t, 6, 6, 1)
   issue(r, 'attack', { from: 'BR', to: 'PE' })
   assert.equal(g.players[1].cards.length, 2)
@@ -290,6 +318,7 @@ test('Missões compartilhadas, acordos temporários, privacidade e proteção de
   assert.throws(() => issue(r, 'offer', { to: '1', rounds: 1 }))
   issue(r, 'reply', { from: '0', accept: true }, '1')
   toAttack(r)
+  g.round = 1
   g.territories.BR.owner = '0'
   g.territories.AR.owner = '1'
   g.territories.PE.owner = '2'

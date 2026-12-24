@@ -200,7 +200,7 @@ export function reinforcements(room, id) {
   const bonus = continents(room)
     .filter(([, c]) => c.territories.every((code) => g.territories[code].owner === id))
     .reduce((sum, [, c]) => sum + c.bonus, 0)
-  return Math.max(3, Math.floor(countries(g, id).length / 3)) + bonus
+  return Math.max(3, Math.floor(countries(g, id).length / 2)) + bonus
 }
 
 function begin(room, id) {
@@ -212,6 +212,7 @@ function begin(room, id) {
   g.taken = 0
   g.placed = []
   g.barraged = []
+  g.arrived = {}
   g.strikes = 0
   const gain = reinforcements(room, id)
   g.players[id].reserve += gain
@@ -456,8 +457,9 @@ function battle(room, from, to, count) {
   target.owner = g.turn
   target.hurt = false
   moveAll(squad, target)
-  // The first conquest of the turn rolls the die that decides the card.
-  if (!g.conquered) {
+  // At most one card a turn: a coin toss on the 2nd conquest, certain from the 3rd on.
+  g.taken++
+  if (!g.conquered && (g.taken >= 3 || (g.taken === 2 && Math.random() < 0.5))) {
     g.conquered = true
     g.deadline += CARD_MS
     const value = die()
@@ -466,7 +468,7 @@ function battle(room, from, to, count) {
     g.players[g.turn].cards.push(card)
     emit(room, 'card', { player: g.turn, to, roll: value, card })
   }
-  if (++g.taken === BOOST_AT) {
+  if (g.taken === BOOST_AT) {
     g.players[g.turn].boosts++
     emit(room, 'boost', { player: g.turn })
     log(g, get(room, g.turn).name + ' ganhou uma carta de reforço.')
@@ -526,6 +528,8 @@ export function act(room, id, a) {
       g.deadline -= PLACE_MS
     } else if (a.type === 'next') {
       requireRule(!mustTrade(), 'Com 5 ou mais cartas é obrigatório trocar.')
+      // As in War, the first round is only for placing armies.
+      if (g.round === 1) return end(room)
       g.phase = 'attack'
     } else {
       requireRule(
@@ -564,11 +568,17 @@ export function act(room, id, a) {
     const steps = distance(room, a.from, a.to, id)
     requireRule(steps && kinds.some((k) => list[k]), 'Escolha unidades e um destino ao alcance.')
     requireRule(steps === 1 || (!list.i && !list.g), 'Só tanques avançam 2 territórios.')
+    // Each unit moves once: whoever arrived this turn stays where it is.
+    g.arrived ||= {}
+    const came = g.arrived[a.from]
+    requireRule(!came || kinds.every((k) => list[k] <= g.territories[a.from][k] - came[k]), 'Essas tropas já se moveram neste turno.')
     moveUnits(g.territories[a.from], g.territories[a.to], list)
+    g.phase = 'move'
+    const landed = (g.arrived[a.to] ||= { i: 0, t: 0, g: 0 })
+    for (const k of kinds) landed[k] += list[k]
     emit(room, 'move', { from: a.from, to: a.to, player: id, units: list })
     const total = list.i + list.t + list.g
     log(g, get(room, id).name + ' moveu ' + total + ' unidade(s) para ' + label(room, a.to) + '.')
-    return end(room)
   }
   checkGoals(room)
 }
@@ -671,6 +681,7 @@ export function botStep(room) {
     if (best) return act(room, id, { type: 'attack', from: best.from, to: best.to })
     return act(room, id, { type: 'next' })
   }
+  if (Object.keys(g.arrived || {}).length) return act(room, id, { type: 'next' })
   botMove(room, id)
 }
 

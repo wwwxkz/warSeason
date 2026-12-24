@@ -171,8 +171,6 @@ test('Ações da sala: passos de bot ritmados, sigilo de cartas e salas antigas'
   apply(room, { type: 'start', token })
   const bot = room.players[1].id
   apply(room, { type: 'next', token })
-  apply(room, { type: 'next', token })
-  apply(room, { type: 'next', token })
   assert.equal(room.game.turn, bot)
   const before = room.seq
   assert.equal(advance(room, room.botAt - 1), false)
