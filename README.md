@@ -16,23 +16,27 @@ With Docker: `docker compose up -d --build`. Without it (Node 22 or newer): `npm
 
 ### How to play
 
-The interface is in Portuguese. Each turn has three steps: reinforce, attack and regroup.
+The interface is in Portuguese. Each turn has three steps: reinforce, attack and move. The book icon in the game opens a step-by-step tutorial.
 
 **Reinforce.** You receive points: one per three territories you hold (at least 3), plus a bonus for each whole continent. Buy units with them:
 
 | Unit | Cost | Hits to destroy | Special |
 |---|---|---|---|
 | Soldier | 1 | 1 | |
-| Artillery | 2 | 1 | 3 shots before the dice, each hits on 5 or 6 (at most 3 guns fire) |
-| Tank | 3 | 2 | +1 on its die when attacking, can regroup 2 territories |
+| Artillery | 2 | 1 | 3 shots before the fight, each hits on 5 or 6 (at most 3 guns fire) |
+| Tank | 3 | 2 | +1 when attacking, can move 2 territories |
 
 Every territory starts with 3 soldiers. You can undo placements, and you can end the step early to keep the unspent points.
 
-**Attack.** Attack a neighboring territory, one roll at a time or until it ends. Each side rolls up to 3 dice (picked tank, soldier, artillery) and ties go to the defender. Losses are soldiers first, then artillery, tanks last. Your weakest unit always stays behind. Artillery fires the first time each turn its territory attacks. After a conquest one unit moves in and you choose how many more follow.
+**Attack.** Tap a territory of yours, choose Attack, tap an enemy glowing red and decide how many troops to send. They fight until they conquer the territory or fall: survivors move in, and whoever stayed home is safe if the attack fails. Under the hood each exchange compares up to 3 rolls per side and ties go to the defender. Losses are soldiers first, then artillery, tanks last. Your weakest unit always stays behind. Artillery fires the first time each turn its territory attacks.
 
-**Regroup.** One move per turn, which ends the turn. Units go to a neighboring territory of yours; tanks alone may go 2 territories, through your own land.
+**Move.** One move per turn, which ends the turn. Units go to a neighboring territory of yours; tanks alone may go 2 territories, through your own land.
 
-**Cards.** A turn with at least one conquest gives one card (soldier, tank, artillery or joker). Trade three equal or three different ones (jokers are wild). The value grows for everybody: 4, 6, 8, 10, 12, 15, then +5. If you own the territory on a traded card it gets 2 soldiers. With 5 or more cards you must trade. Eliminating a player gives you their cards.
+**Cards.** The first conquest of a turn rolls a die that decides your card: 1-2 soldier, 3-4 artillery, 5 tank, 6 joker. Trade three equal or three different ones (jokers are wild). The value grows for everybody: 4, 6, 8, 10, 12, 15, then +5. If you own the territory on a traded card it gets 2 soldiers. With 5 or more cards you must trade. Eliminating a player gives you their cards.
+
+**Reinforcement cards.** Conquering 3 territories in one turn gives a card worth 3 extra points, to use in any of your reinforce steps.
+
+**Soldiers only.** The host can turn this on in the room: no tanks or artillery, and every card is a soldier.
 
 **Winning.** In mission mode each player (or team) has a secret objective: conquer two continents, hold a number of territories, hold territories with at least 2 units, or eliminate an opponent. The other modes are quick (3 more territories) and world domination. Victory is only confirmed at the end of a round.
 
@@ -105,6 +109,7 @@ Game rules (`engine.js`, `rooms.js`, `maps.js`, covered by `node --test`)
 - [X] Auto round end and turn time limit
 - [X] FromCountry never goes below 1
 - [X] World events
+- [X] Reinforcement cards and soldiers-only games
 - [X] Teams and alliances
 - [X] Bots that play step by step
 - [X] Server / client rooms with invite code, ready check, chat and rematch
@@ -112,7 +117,8 @@ Game rules (`engine.js`, `rooms.js`, `maps.js`, covered by `node --test`)
 
 Interface
 
-- [X] Popup after a conquest to reassign units
+- [X] Choose how many troops attack; survivors occupy the territory
+- [X] Dark theme, volume control and step-by-step tutorial
 - [X] Player and total troops
 - [X] Turn steps
 - [X] Cards
