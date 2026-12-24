@@ -1,762 +1,765 @@
 import { maps } from './maps.js'
+import { shapes } from './mapshapes.js'
+import * as local from './rooms.js'
+import { sfx, setMuted, isMuted, unlock, music } from './audio.js'
 
-const $ = (selector) => document.querySelector(selector)
-const app = $('#app'),
-  modal = $('#modal')
-const icon = (name) =>
-  `<svg aria-hidden="true" class="icon"><use href="assets/icons.svg#${name}"></use></svg>`
-const esc = (s) =>
-  String(s ?? '').replace(
-    /[&<>"']/g,
-    (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c],
-  )
-const button = (action, label, cls = '', options = '') =>
-  `<button type="button" class="${cls}" data-action="${action}" ${options}>${label}</button>`
-const square = (action, symbol, label) =>
-  button(action, icon(symbol), 'square', `title="${label}" aria-label="${label}"`)
+const $ = (s) => document.querySelector(s)
+const top_ = $('#top'), side = $('#side'), dock = $('#dock'), panel = $('#panel'), modal = $('#modal'), hud = $('#hud'), stage = $('#stage')
+const icon = (n) => `<svg aria-hidden="true" class="icon"><use href="assets/icons.svg#${n}"></use></svg>`
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c])
+const button = (action, label, cls = '', attrs = '') => `<button type="button" class="${cls}" data-action="${action}" ${attrs}>${label}</button>`
+const square = (action, symbol, label, cls = '') => button(action, icon(symbol), 'square ' + cls, `title="${label}" aria-label="${label}"`)
+const off = (when) => (when ? 'disabled' : '')
+const chip = (p) => `<i class="chip" style="--pc:${esc(p.color)}"></i>`
+
+const UNITS = {
+  i: { name: 'Soldado', many: 'Soldados', cost: 1, role: 'Segura território', stats: [1, 3], rows: [['Vida', '1 golpe'], ['Movimento', '1 território'], ['Dado', 'normal']] },
+  t: { name: 'Tanque', many: 'Tanques', cost: 3, role: 'Rompe a linha', stats: [3, 2], rows: [['Vida', '2 golpes'], ['Movimento', '2 territórios'], ['Dado', '+1 ao atacar']] },
+  g: { name: 'Artilharia', many: 'Artilharias', cost: 2, role: 'Ataca de longe', stats: [2, 1], rows: [['Vida', '1 golpe'], ['Movimento', '1 território'], ['Dado', '3 tiros, acerta 5 ou 6']] },
+}
+const KINDS = ['i', 't', 'g']
+const unitName = (k, n) => (n === 1 ? UNITS[k].name : UNITS[k].many)
+const COLORS = ['Vermelho', 'Azul', 'Amarelo', 'Verde', 'Roxo', 'Rosa', 'Laranja', 'Turquesa']
+const PHASES = ['reinforce', 'attack', 'move'], PHASE_NAMES = ['Reforçar', 'Atacar', 'Remanejar']
+
+let room, me, token, clockDiff = 0, busy = false, solo = false
+let board, boardKey, demoTimer, pictures = {}
+let source, destination, selectionKey, qty = { i: 0, t: 0, g: 0 }, cardPick = []
+let queue = [], playing = false, lastSeq = 0, skip = false, fast = localStorage.fast === 'on', ambient = false
+let panelName, toastTimer, lastTick
+
 const player = (id) => room.players.find((p) => p.id === id)
 const nick = (id) => esc(player(id)?.name)
-const my = () => player(me)
 const host = () => room.host === me
-const chip = (p) => `<i class="chip" style="--pc:${p.color}"></i>`
-const disabled = (when) => (when ? 'disabled' : '')
-const codeFromURL = () =>
-  new URLSearchParams(location.search).get('sala')?.trim().toUpperCase().slice(0, 6) || ''
-const invite = (code) => location.origin + location.pathname + '?sala=' + encodeURIComponent(code)
-let room,
-  me,
-  token,
-  clockDiff = 0,
-  busy = false,
-  page,
-  panel,
-  noticeTimer,
-  audio,
-  vector,
-  observer
-let source,
-  destination,
-  selectionTurn,
-  count = 1,
-  sound = localStorage.sound !== 'off'
-const key = (code) => 'warseason-' + code
+const mapDef = () => maps[room.map]
+const landName = (code) => mapDef().territories[code]?.name
+const G = () => room.game
+const land = (code) => G().territories[code]
+const total = (t) => t.i + t.t + t.g
+const mine = () => G().turn === me
+const owned = (id) => Object.values(G().territories).filter((t) => t.owner === id)
 
-function beep(high = false) {
-  if (!sound || !window.AudioContext) return
-  audio ??= new AudioContext()
-  const oscillator = audio.createOscillator(),
-    volume = audio.createGain()
-  oscillator.frequency.value = high ? 660 : 310
-  oscillator.connect(volume).connect(audio.destination)
-  volume.gain.setValueAtTime(0.065, audio.currentTime)
-  volume.gain.exponentialRampToValueAtTime(0.0001, audio.currentTime + (high ? 0.5 : 0.12))
-  oscillator.start()
-  oscillator.stop(audio.currentTime + 0.55)
-}
-function tools() {
-  $('#tools').innerHTML =
-    (room
-      ? `<div class="smallLogo">WAR <span>SEASON</span></div>
-    <button data-action="invite" class="roomCode" title="Copiar convite">${room.code} ${icon('copy')}</button>`
-      : '') +
-    `<div class="toolset">${button('help', icon('book-open') + '<span>Como jogar</span>', 'help', 'aria-label="Como jogar"')}
-    ${square('sound', sound ? 'volume-2' : 'volume-x', sound ? 'Desativar som' : 'Ativar som')}
-    ${room ? square('leave', 'log-out', 'Sair da sala') : ''}</div>`
-}
-function notice(message) {
-  const el = $('#notice')
+function toast(message) {
+  const el = $('#toast')
   el.textContent = message
   el.hidden = false
-  clearTimeout(noticeTimer)
-  noticeTimer = setTimeout(() => (el.hidden = true), 3600)
+  clearTimeout(toastTimer)
+  toastTimer = setTimeout(() => (el.hidden = true), 3200)
 }
-function openPanel(id, title, content) {
-  panel = id
-  modal.innerHTML = `<div class="row spread"><h2 id="modal-title">${title}</h2>${square('close', 'x', 'Fechar')}</div>${content}<div role="alert" id="modal-error"></div>`
-  if (!modal.open) modal.showModal()
+function fail(message) {
+  sfx('error')
+  if (modal.open && $('#modal-error')) $('#modal-error').textContent = message
+  else toast(message)
 }
-modal.onclose = () => {
-  panel = null
-}
-function help() {
-  openPanel(
-    'help',
-    icon('book-open') + ' Como jogar',
-    `
-    <h3>Prepare a partida</h3><p>Crie uma sala, copie o convite ou compartilhe o código. Jogue com 2 a 6 pessoas ou adicione bots. Cada jogador escolhe sua cor, vota no mapa e marca que está pronto. O anfitrião inicia a partida.</p>
-    <h3>Missão e vitória</h3><p>Em equipe, todos têm o mesmo objetivo. O anfitrião escolhe entre missões secretas, conquistar três territórios além dos iniciais ou dominar todo o mapa. Mantenha a conquista até o fim da rodada, quando todos terão jogado. Fique de olho nos avisos de vitória iminente.</p>
-    <h3>1 · Reforçar</h3><p>Selecione um território seu no mapa e distribua as tropas da reserva. Reforços não usados ficam guardados para o seu próximo turno. Antes de terminar os reforços, troque três cartas iguais ou uma de cada tipo por mais cinco tropas.</p>
-    <h3>2 · Atacar</h3><p>Escolha uma origem com ao menos duas tropas e depois um inimigo vizinho. Ataque uma vez ou até conquistar ou ficar com uma tropa. No empate dos dados, a defesa vence. Ao conquistar, escolha quantas tropas extras enviar. Você pode atacar novamente.</p>
-    <h3>3 · Remanejar</h3><p>Mova tropas uma vez entre territórios seus e vizinhos, deixando pelo menos uma na origem, ou encerre o turno. Conquiste ao menos um território para receber uma carta.</p>
-    <h3>Diplomacia e eventos</h3><p>Combine alianças de 1 a 3 rodadas. Aliados não podem se atacar durante o acordo. Eventos, quando ativados, podem alterar os exércitos. Se a conexão cair, volte pelo mesmo navegador.</p>`,
-  )
-}
-function home(join = false, code = '', name = localStorage.playerName || '') {
-  page = 'home'
-  document.body.className = page
-  tools()
-  app.innerHTML = `<div class="entry">
-    <h1 aria-label="War Season">
-      <span class="stars" aria-hidden="true"><i></i>★ <b>★</b> ★<i></i></span>
-      <span class="war">WAR</span><span class="banner"><b>SEASON</b></span>
-    </h1>
-    <section class="box entryBox">
-      <div class="tabs">
-        ${button('createTab', icon('flag') + 'Criar sala', join ? '' : 'selected', 'aria-pressed="' + !join + '"')}
-        ${button('joinTab', icon('log-in') + 'Entrar na sala', join ? 'selected' : '', 'aria-pressed="' + join + '"')}
-      </div>
-      <form id="entryForm">
-        <label for="name">Seu nome</label>
-        <div class="field">${icon('user')}<input id="name" name="name" value="${esc(name)}" required maxlength="20" autocomplete="nickname" placeholder="Digite seu nome">
-          ${square('dice', 'dices', 'Sortear nome')}</div>
-        ${
-          join
-            ? `<label for="code">Código da sala</label>
-          <div class="field">${icon('shield')}<input id="code" value="${esc(code)}" required maxlength="6" autocomplete="off" placeholder="Ex. G7TK2A"></div>
-          <details class="serverIP"><summary>Outro servidor por IP</summary>
-            <input id="ip" aria-label="IP do servidor" autocomplete="off" placeholder="192.168.1.10:8080">
-          </details>`
-            : ''
-        }
-        <button class="primary big" type="submit">${join ? 'Entrar na sala' : 'Criar sala'} ${icon('arrow-right')}</button>
-        <div id="resume"></div>
-      </form>
-      <div class="facts">${icon('users')} 2 a 6 jogadores <span>◆</span> ${icon('bot')} Bots disponíveis</div>
-    </section>
-  </div>`
-  const resume = () => {
-    const saved = $('#code')?.value.trim().toUpperCase() || localStorage.lastRoom
-    $('#resume').innerHTML =
-      saved && localStorage[key(saved)]
-        ? button('resume', 'Voltar à sala ' + esc(saved), 'text', 'data-code="' + esc(saved) + '"')
-        : ''
+
+/* ---------- salas: servidor ou modo solo no próprio navegador ---------- */
+const key = (code) => 'warseason-' + code
+let soloRoom
+function soloSend(data) {
+  if (data.type === 'create') soloRoom = local.createRoom(local.newCode())
+  if (!soloRoom) return [404, { error: 'Sala não encontrada.' }]
+  const next = structuredClone(soloRoom)
+  local.advance(next)
+  let result
+  try {
+    result = local.apply(next, data)
+  } catch (error) {
+    return [error.status || 400, { error: error.message }]
   }
-  if ($('#code')) $('#code').oninput = resume
-  resume()
-  $('#entryForm').onsubmit = (e) => {
-    e.preventDefault()
-    const name = $('#name').value.trim()
-    if (!name) return notice('Digite seu nome para jogar.')
-    const code = $('#code')?.value.trim().toUpperCase()
-    if (join && !/^[A-Z0-9]{6}$/.test(code)) return notice('Informe o código de seis caracteres.')
-    const ip = $('#ip')?.value.trim()
-    if (ip) {
-      if (!/^(?:[0-9]{1,3}\.){3}[0-9]{1,3}(:[0-9]{1,5})?$/.test(ip))
-        return notice('Informe um IPv4 e, se necessário, a porta.')
-      try {
-        const dest = new URL(location.protocol + '//' + ip)
-        if (!ip.includes(':')) dest.port = location.port || (location.protocol === 'https:' ? '443' : '80')
-        if (dest.origin !== location.origin) {
-          dest.searchParams.set('sala', code)
-          dest.hash = new URLSearchParams({ nome: name })
-          location.assign(dest)
-          return
+  soloRoom = next
+  if (result.left) {
+    delete localStorage['warseason-solo']
+    return [200, result]
+  }
+  saveSolo()
+  return [200, { ...result, now: Date.now(), room: local.view(soloRoom, result.me) }]
+}
+function saveSolo() {
+  try {
+    localStorage['warseason-solo'] = JSON.stringify({ room: soloRoom, token })
+  } catch {}
+}
+async function request(action, poll = false) {
+  if (busy && !poll) return false
+  if (!poll) busy = true
+  const session = token
+  const data = { code: room?.code, token, turn: room?.game?.deadline, ...action }
+  try {
+    let status, result
+    if (solo) [status, result] = soloSend(data)
+    else {
+      const response = await fetch('api', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(data), signal: AbortSignal.timeout(10000) })
+      status = response.status
+      result = await response.json()
+    }
+    if (poll && token !== session) return false
+    if (status !== 200) {
+      if (action.type === 'state' && [403, 404].includes(status)) {
+        forget(data.code)
+      } else fail(result.error)
+      return false
+    }
+    if (result.left) {
+      forget(room.code)
+      return true
+    }
+    $('#offline').hidden = true
+    clockDiff = result.now - Date.now()
+    if (!result.room || (room && !['create', 'join'].includes(action.type) && room.revision >= result.room.revision)) return true
+    const first = !room
+    room = result.room
+    me = result.me
+    token = result.token || data.token
+    if (solo) saveSolo()
+    else if (first) {
+      localStorage.playerName = player(me).name
+      localStorage.lastRoom = room.code
+      sessionStorage[key(room.code)] = localStorage[key(room.code)] = token
+      history.replaceState(null, '', invite(room.code))
+    }
+    if (first && room.game) lastSeq = room.game.events.at(-1)?.seq ?? 0
+    render()
+    return true
+  } catch (error) {
+    console.error(error)
+    if (room && poll) $('#offline').hidden = false
+    else fail('Sem conexão com o servidor. Use “Jogar solo contra bots”.')
+    return false
+  } finally {
+    if (!poll) busy = false
+  }
+}
+async function loop() {
+  try {
+    if (room && !busy) {
+      if (!solo) await request({ type: 'state', revision: room.revision }, true)
+      else if (!playing && soloRoom) {
+        const next = structuredClone(soloRoom)
+        if (local.advance(next)) {
+          soloRoom = next
+          saveSolo()
+          room = local.view(soloRoom, me)
+          render()
         }
-      } catch {
-        return notice('Confira o endereço IP e a porta.')
       }
     }
-    request({ type: join ? 'join' : 'create', name, code })
+  } finally {
+    setTimeout(loop, solo ? 250 : document.hidden ? 4000 : 1000)
   }
 }
+const invite = (code) => location.origin + location.pathname + '?sala=' + encodeURIComponent(code)
 function forget(code) {
-  sessionStorage.removeItem(key(code))
-  if (localStorage[key(code)] === token) localStorage.removeItem(key(code))
-  if (localStorage.lastRoom === code && !localStorage[key(code)]) localStorage.removeItem('lastRoom')
-  room = token = me = null
-  $('#offline').hidden = true
-  disposeMap()
+  if (!solo) {
+    sessionStorage.removeItem(key(code))
+    if (localStorage[key(code)] === token) localStorage.removeItem(key(code))
+    if (localStorage.lastRoom === code) localStorage.removeItem('lastRoom')
+  } else delete localStorage['warseason-solo']
+  room = token = me = soloRoom = null
+  solo = false
+  queue = []
+  lastSeq = 0
   modal.close()
   history.replaceState(null, '', location.pathname)
   home()
 }
 
-async function request(action, poll = false) {
-  if (busy && !poll) return
-  const submit = $('#entryForm button[type=submit]')
-  if (!poll) {
-    busy = true
-    if (submit) submit.disabled = true
-  }
-  const session = token
-  const data = { code: room?.code, token, turn: room?.game?.deadline, ...action }
+/* ---------- tabuleiro ---------- */
+const playerColors = () => Object.fromEntries(room.players.map((p) => [p.id, { color: p.color }]))
+const boardState = () => Object.fromEntries(Object.entries(G().territories).map(([c, t]) => [c, { o: t.owner, i: t.i, t: t.t, g: t.g }]))
+function mountBoard(kind) {
+  if (boardKey === kind) return
+  board?.dispose()
+  clearInterval(demoTimer)
+  boardKey = kind
+  if (!window.WS || !window.THREE) return
   try {
-    const response = await fetch('/api', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(data),
-      signal: AbortSignal.timeout(10000),
-    })
-    const result = await response.json()
-    if (poll && token !== session) return
-    if (!response.ok) {
-      if (data.token && [403, 404].includes(response.status) && action.type === 'state') {
-        token = data.token
-        forget(data.code)
-      }
-      if (modal.open) $('#modal-error').textContent = result.error
-      else notice(result.error)
-      return
-    }
-    if (result.left) return forget(room.code)
-    $('#offline').hidden = true
-    clockDiff = result.now - Date.now()
-    if (!result.room || (room && room.revision >= result.room.revision)) return
-    const prev = room
-    room = result.room
-    me = result.me
-    token = result.token || data.token
-    if (!prev) {
-      localStorage.playerName = my().name
-      localStorage.lastRoom = room.code
-      sessionStorage[key(room.code)] = localStorage[key(room.code)] = token
-      history.replaceState(null, '', invite(room.code))
-    }
-    if (room.game?.turn === me && prev?.game?.turn !== me) beep(true)
-    render()
-  } catch (err) {
-    console.error(err)
-    if (room && poll) $('#offline').hidden = false
-    else notice('Falha de conexão. Tente novamente.')
-  } finally {
-    if (!poll) {
-      busy = false
-      if (submit) submit.disabled = false
-    }
+    if (kind.startsWith('game')) {
+      board = window.WS.board(stage, { key: room.map, shapes: shapes[room.map], players: playerColors(), state: boardState(), onPick: choose, onHover: hover, sfx })
+      board.setSpeed(fast ? 2.4 : 1)
+    } else demoBoard(kind.split(':')[1] || 'world')
+  } catch (error) {
+    console.error(error)
+    board = null
+    stage.textContent = 'Seu navegador não conseguiu abrir o tabuleiro 3D (WebGL).'
   }
 }
-async function pollState() {
-  if (room && !busy) await request({ type: 'state', revision: room.revision }, true)
-  setTimeout(pollState, document.hidden ? 4000 : 1250)
+function demoBoard(map) {
+  const colors = { a: { color: '#d6301f' }, b: { color: '#1f69d6' }, c: { color: '#219653' }, d: { color: '#8a4fd0' } }
+  const codes = Object.keys(shapes[map])
+  const state = Object.fromEntries(codes.map((c, n) => [c, { o: 'abcd'[(n * 7) % 4], i: 1 + (n % 3), t: n % 5 === 2 ? 1 : 0, g: n % 7 === 3 ? 1 : 0 }]))
+  board = window.WS.board(stage, { key: map, shapes: shapes[map], players: colors, state })
+  const demo = board
+  demoTimer = setInterval(() => {
+    if (document.hidden || window.WS.calm.matches || demo !== board) return
+    const code = codes[Math.floor(Math.random() * codes.length)]
+    if (state[code].i < 4) {
+      state[code].i++
+      demo.play({ type: 'place', to: code, unit: 'i', count: 1 })
+    }
+  }, 2200)
 }
-function render() {
-  const next = room.game ? 'game' : 'lobby'
-  if (page !== next) {
-    disposeMap()
-    page = document.body.className = next
-    modal.close()
-    tools()
-    app.innerHTML = ''
+function unitPictures(color) {
+  if (!pictures[color] && window.WS) {
+    const list = window.WS.stills(KINDS.map((k) => [k, color]), 360, 300)
+    pictures[color] = Object.fromEntries(KINDS.map((k, i) => [k, list[i]]))
   }
-  if (room.game) renderGame()
-  else lobby()
-  if (modal.open && panel === 'diplomacy') diplomacy()
-  if (modal.open && panel === 'chat') chat()
+  return pictures[color] || {}
+}
+function hover(code) {
+  const tip = $('#hud .tip')
+  if (!tip) return
+  tip.hidden = !code
+  if (code) tip.textContent = describe(code)
+}
+function describe(code) {
+  const t = land(code)
+  const parts = KINDS.filter((k) => t[k]).map((k) => t[k] + ' ' + unitName(k, t[k]).toLowerCase())
+  return `${landName(code)} · ${player(t.owner).name} · ${parts.join(', ')}${t.hurt ? ' (tanque avariado)' : ''}`
 }
 
-const colors = ['Vermelho', 'Azul', 'Amarelo', 'Verde', 'Roxo', 'Rosa', 'Laranja', 'Turquesa']
-function lobby() {
-  const settings = room.settings
-  const allReady = room.players.length >= 2 && room.players.every((p) => p.ready)
-  const canStart = allReady && (!settings.teams || new Set(room.players.map((p) => p.team)).size >= 2)
-  const seats = room.players
-    .map(
-      (p) => `
-    <div class="seat">
-      <span class="avatar" style="--pc:${p.color}">${icon(p.bot ? 'bot' : 'user')}</span>
-      <div class="grow"><b>${esc(p.name)}</b> ${p.id === me ? '<small>(você)</small>' : ''}
-        ${room.host === p.id ? icon('crown') : ''}
-        <div class="${p.ready ? 'green' : 'muted'}">${p.ready ? 'Pronto' : 'Aguardando'}</div>
-      </div>
-      ${settings.teams ? `<select aria-label="Equipe de ${esc(p.name)}" data-team="${p.id}" ${disabled(p.id !== me && !(host() && p.bot))}>${['A', 'B', 'C'].map((t) => `<option value="${t}" ${p.team === t ? 'selected' : ''}>Equipe ${t}</option>`).join('')}</select>` : ''}
-      ${host() && p.id !== me ? button('remove', icon('x'), 'square', `data-id="${p.id}" title="Remover jogador" aria-label="Remover ${esc(p.name)}"`) : ''}
-    </div>`,
-    )
-    .join('')
-  app.innerHTML = `<section class="box waiting">
-    <div class="spread row lobbyTop"><div><div class="eyebrow">Código da sala</div><h2 class="code">${room.code}</h2></div>
-      ${button('invite', icon('link') + 'Copiar convite', 'brass')}
-    </div>
-    <div class="columns">
-      <div><div class="spread row"><h3>Jogadores · ${room.players.length}/6</h3>${host() && room.players.length < 6 ? button('bot', icon('plus') + 'Bot', 'outline') : ''}</div>
-        ${seats}
-        <div class="eyebrow">Sua cor</div>
-        <div class="palette">${room.palette.map((c, i) => button('color', my().color === c ? icon('check') : '', 'swatch', `aria-label="${colors[i]}" title="${colors[i]}" data-color="${c}" style="--pc:${c}" ${disabled(room.players.some((p) => p.color === c && p.id !== me))}`)).join('')}</div>
-      </div>
-      <div><h3>Vote no mapa</h3>
-        <div class="maps">${Object.entries(maps)
-          .map(([id, m]) =>
-            button(
-              'vote',
-              `<div class="thumbnail" id="map-${id}"></div>
-          <b>${m.name}</b><span>${Object.keys(m.territories).length} territórios</span><strong>${room.players.filter((p) => p.vote === id).length} voto(s)</strong>`,
-              'mapChoice ' + (id === my().vote ? 'chosen' : ''),
-              `data-map="${id}"`,
-            ),
-          )
-          .join('')}</div>
-        <p class="muted">Mapa atual · <b>${maps[room.map].name}</b></p>
-        <div class="row spread"><h3>Regras</h3><small>${host() ? 'Você é o anfitrião' : 'Definidas pelo anfitrião'}</small></div>
-        <label class="option">Objetivo <select id="mode" ${disabled(!host())}>${Object.entries({
-          mission: 'Missão secreta',
-          quick: 'Ganhar 3 territórios',
-          world: 'Dominar o mapa',
-        })
-          .map(
-            ([v, text]) => `<option value="${v}" ${settings.mode === v ? 'selected' : ''}>${text}</option>`,
-          )
-          .join('')}</select></label>
-        <label class="option">Tempo por turno <select id="seconds" ${disabled(!host())}>${[30, 60, 90, 120, 180, 300].map((s) => `<option value="${s}" ${s === settings.seconds ? 'selected' : ''}>${s} s</option>`).join('')}</select></label>
-        <label class="option">Jogar em equipes<input type="checkbox" id="teams" ${disabled(!host())} ${settings.teams ? 'checked' : ''}></label>
-        <label class="option">Eventos mundiais<input type="checkbox" id="events" ${disabled(!host())} ${settings.events ? 'checked' : ''}></label>
-      </div>
-    </div>
-    <div class="row controls">
-      ${chatButton()}
-      ${button('ready', icon('check') + (my().ready ? 'Cancelar pronto' : 'Estou pronto'), my().ready ? 'outline' : 'brass')}
-      ${host() ? button('start', 'Iniciar partida' + icon('swords'), 'primary', disabled(!canStart)) : ''}
-    </div>
-    <div class="hint">${!allReady ? 'São necessários ao menos dois jogadores, todos prontos.' : !canStart ? 'Dividam-se em pelo menos duas equipes.' : host() ? 'Todos prontos para começar!' : 'Aguardando o anfitrião iniciar.'}</div>
-  </section>`
-  // Thumbnails reuse jVectorMap's paths without attaching interactive map listeners.
-  for (const [id, m] of Object.entries(maps)) {
-    const def = jvm.Map.maps[m.vector]
-    $('#map-' + id).innerHTML =
-      `<svg viewBox="0 0 ${def.width} ${def.height}" aria-hidden="true">${Object.values(def.paths)
-        .map((p) => `<path d="${p.path}"/>`)
-        .join('')}</svg>`
+/* ---------- animações e sons dos acontecimentos ---------- */
+function announce(event) {
+  const type = event.type
+  if (type === 'turn') {
+    sfx(event.player === me ? 'turn' : 'otherTurn')
+    toast(event.player === me ? 'Sua vez, rodada ' + event.round : 'Vez de ' + player(event.player)?.name)
+  } else if (type === 'dice') {
+    if (event.defender === me) {
+      sfx('defend')
+      showAlert(landName(event.to) + ' está sob ataque')
+    }
+    toast(`${landName(event.from)} ataca ${landName(event.to)}`)
+  } else if (type === 'conquer') {
+    if (event.prev === me) {
+      sfx('lost')
+      showAlert('Você perdeu ' + landName(event.to))
+    }
+    toast(`${player(event.player)?.name} conquistou ${landName(event.to)}`)
+  } else if (type === 'trade') {
+    sfx('trade')
+    toast(`${player(event.player)?.name} trocou cartas por ${event.value} reforços`)
+  } else if (type === 'card' && event.player === me) {
+    sfx('card')
+    toast('Você ganhou uma carta')
+  } else if (type === 'eliminated') {
+    sfx('eliminated')
+    toast(`${player(event.player)?.name} foi eliminado`)
+  } else if (type === 'world') showAlert(event.text)
+  else if (type === 'victory') sfx(event.players.includes(me) ? 'victory' : 'defeat')
+}
+function showAlert(text) {
+  hud.querySelector('.alert')?.remove()
+  const el = document.createElement('div')
+  el.className = 'card alert'
+  el.textContent = text
+  hud.append(el)
+  setTimeout(() => el.remove(), 3600)
+}
+function showDice(event) {
+  const text = (list) => list.map((d) => d.v).join(' ')
+  toast(`Dados: ${text(event.a)} contra ${text(event.d)}`)
+}
+async function playQueue() {
+  if (playing) return
+  playing = true
+  renderDock()
+  while (queue.length && board && boardKey.startsWith('game')) {
+    const event = queue.shift()
+    announce(event)
+    if (skip || document.hidden || queue.length > 14) continue
+    try {
+      await board.play(event)
+      if (event.type === 'dice') showDice(event)
+    } catch (error) {
+      console.error(error)
+    }
+  }
+  queue = []
+  playing = skip = false
+  if (room?.game) {
+    board?.sync(boardState())
+    renderGame()
   }
 }
+
+/* ---------- telas ---------- */
+function screen(name) {
+  document.body.dataset.screen = name
+}
+function topBar(players = '') {
+  top_.innerHTML = `<span class="brand">WAR <b>SEASON</b></span><div class="players">${players}</div>
+    ${room?.game && G().phase !== 'finished' ? '<span class="timer" id="timer"></span>' : ''}
+    ${square('sound', isMuted() ? 'volume-x' : 'volume-2', isMuted() ? 'Ativar som' : 'Desativar som')}
+    ${square('help', 'book-open', 'Como jogar')}
+    ${room ? square('leave', 'log-out', 'Sair da sala') : ''}`
+}
+function home(join = !!codeFromURL(), code = codeFromURL(), name = localStorage.playerName || '') {
+  screen('home')
+  topBar()
+  mountBoard('demo:world')
+  hud.innerHTML = side.innerHTML = dock.innerHTML = ''
+  panel.className = 'card'
+  const saved = localStorage['warseason-solo'] ? button('resumeSolo', 'Continuar partida solo', 'link') : ''
+  const last = localStorage.lastRoom && localStorage[key(localStorage.lastRoom)] ? button('resume', 'Voltar à sala ' + esc(localStorage.lastRoom), 'link', `data-code="${esc(localStorage.lastRoom)}"`) : ''
+  panel.innerHTML = `<h1 class="brand">WAR <b>SEASON</b></h1>
+    <p class="muted">Conquiste o tabuleiro com soldados, tanques e artilharia. De 2 a 6 comandantes.</p>
+    <div class="row">${button('createTab', 'Criar sala', join ? '' : 'on')}${button('joinTab', 'Entrar na sala', join ? 'on' : '')}</div>
+    <form id="entry" class="col">
+      <label for="name">Seu nome</label>
+      <div class="row"><input id="name" value="${esc(name)}" required maxlength="20" autocomplete="nickname" placeholder="Comandante">${square('dice', 'dices', 'Sortear nome')}</div>
+      ${join ? `<label for="code">Código da sala</label><input id="code" value="${esc(code)}" required maxlength="6" autocomplete="off" placeholder="Ex. G7TK2A">` : ''}
+      <button class="go" type="submit">${join ? 'Entrar na sala' : 'Criar sala'}</button>
+    </form>
+    ${button('solo', icon('bot') + 'Jogar solo contra bots', 'gold')}
+    ${button('units', 'Conhecer as tropas')}
+    ${saved}${last}`
+  $('#entry').onsubmit = (e) => {
+    e.preventDefault()
+    const name = $('#name').value.trim()
+    if (!name) return fail('Digite seu nome para jogar.')
+    const code = $('#code')?.value.trim().toUpperCase()
+    if (join && !/^[A-Z0-9]{6}$/.test(code)) return fail('Informe o código de seis caracteres.')
+    solo = false
+    request({ type: join ? 'join' : 'create', name, code })
+  }
+}
+const codeFromURL = () => new URLSearchParams(location.search).get('sala')?.trim().toUpperCase().slice(0, 6) || ''
+async function startSolo() {
+  unlock()
+  solo = true
+  room = token = null
+  if (!(await request({ type: 'create', name: $('#name').value.trim() || 'Comandante' }))) return
+  await request({ type: 'bot' })
+  await request({ type: 'bot' })
+  await request({ type: 'bot' })
+}
 function chatButton() {
-  return button(
-    'chat',
-    icon('messages-square') + 'Chat' + (room.chat.length ? ' · ' + room.chat.length : ''),
-    'outline',
-  )
+  return button('chat', icon('messages-square') + 'Chat' + (room.chat.length ? ' · ' + room.chat.length : ''))
+}
+function lobby() {
+  const s = room.settings, my = player(me)
+  const allReady = room.players.length >= 2 && room.players.every((p) => p.ready)
+  const canStart = allReady && (!s.teams || new Set(room.players.map((p) => p.team)).size >= 2)
+  topBar()
+  mountBoard('demo:' + room.map)
+  hud.innerHTML = side.innerHTML = dock.innerHTML = ''
+  panel.className = 'card'
+  const seats = room.players
+    .map((p) => `<div class="card seat">${chip(p)}<b class="grow">${esc(p.name)}${p.id === me ? ' (você)' : ''}</b>
+      ${s.teams ? `<select aria-label="Equipe de ${esc(p.name)}" data-team="${p.id}" ${off(p.id !== me && !(host() && p.bot))}>${['A', 'B', 'C'].map((t) => `<option value="${t}" ${p.team === t ? 'selected' : ''}>Equipe ${t}</option>`).join('')}</select>` : ''}
+      <span class="${p.ready ? 'green' : 'muted'}">${p.ready ? 'Pronto' : 'Aguardando'}</span>
+      ${host() && p.id !== me ? square('remove', 'x', 'Remover ' + esc(p.name)).replace('<button', `<button data-id="${p.id}"`) : ''}</div>`)
+    .join('')
+  const options = (values, current, label) => values.map((v) => `<option value="${v}" ${v === current ? 'selected' : ''}>${label(v)}</option>`).join('')
+  panel.innerHTML = `<div class="row spread"><div><span class="muted">${solo ? 'Partida solo' : 'Código da sala'}</span><h2>${solo ? 'Contra bots' : room.code}</h2></div>${solo ? '' : button('invite', 'Copiar convite', 'gold')}</div>
+    ${seats}
+    ${room.players.length < 6 && host() ? button('bot', 'Adicionar bot') : ''}
+    <h3>Sua cor</h3><div class="row wrap">${room.palette.map((c, i) => button('color', my.color === c ? icon('check') : '', 'swatch', `aria-label="${COLORS[i]}" data-color="${c}" style="--pc:${c}" ${off(room.players.some((p) => p.color === c && p.id !== me))}`)).join('')}</div>
+    <h3>Vote no mapa</h3><div class="row wrap">${Object.entries(maps).map(([id, m]) => button('vote', `${m.name} · ${room.players.filter((p) => p.vote === id).length}`, id === room.map ? 'on' : '', `data-map="${id}"`)).join('')}</div>
+    <p class="muted">${Object.keys(maps[room.map].territories).length} territórios em jogo</p>
+    <h3>Regras</h3>
+    <label class="option">Objetivo <select id="mode" ${off(!host())}>${options(['mission', 'quick', 'world'], s.mode, (v) => ({ mission: 'Missão secreta', quick: 'Ganhar 3 territórios', world: 'Dominar o mapa' })[v])}</select></label>
+    <label class="option">Tempo por turno <select id="seconds" ${off(!host())}>${options([30, 60, 90, 120, 180, 300], s.seconds, (v) => v + ' s')}</select></label>
+    <label class="option">Jogar em equipes <input type="checkbox" id="teams" ${off(!host())} ${s.teams ? 'checked' : ''}></label>
+    <label class="option">Eventos mundiais <input type="checkbox" id="events" ${off(!host())} ${s.events ? 'checked' : ''}></label>
+    <div class="actions"><div class="row wrap">${solo ? '' : chatButton()}${button('ready', my.ready ? 'Cancelar pronto' : 'Estou pronto', my.ready ? '' : 'gold')}${host() ? button('start', 'Começar a guerra', 'go', off(!canStart)) : ''}</div>
+    <p class="muted">${!allReady ? 'Todos precisam marcar que estão prontos.' : !canStart ? 'Dividam-se em pelo menos duas equipes.' : host() ? 'Tudo pronto.' : 'Aguardando o anfitrião.'}</p></div>`
+}
+function render() {
+  if (!room.game) {
+    screen('lobby')
+    queue = []
+    lastSeq = 0
+    lobby()
+  } else {
+    const fresh = document.body.dataset.screen !== 'game'
+    if (fresh) {
+      screen('game')
+      panel.innerHTML = hud.innerHTML = ''
+      modal.close()
+      source = destination = selectionKey = null
+    }
+    mountBoard('game:' + room.map + ':' + room.code)
+    const news = G().events.filter((e) => e.seq > lastSeq)
+    lastSeq = G().events.at(-1)?.seq ?? lastSeq
+    queue.push(...news)
+    renderGame()
+    if (queue.length) playQueue()
+    else if (!playing) board?.sync(boardState())
+  }
+  if (modal.open && panelName === 'alliances') alliances()
+  if (modal.open && panelName === 'chat') chat()
+}
+
+/* ---------- partida ---------- */
+function allied(id) {
+  return (room.settings.teams && player(id).team === player(me).team) || G().alliances.some((a) => [a.to, a.from].includes(me) && [a.to, a.from].includes(id))
+}
+function targets(from) {
+  const g = G()
+  if (!from || g.phase === 'reinforce' || total(land(from)) < 2) return []
+  const near = mapDef().territories[from].neighbors
+  if (g.phase === 'attack') return near.filter((to) => land(to).owner !== me && !allied(land(to).owner))
+  const own = near.filter((to) => land(to).owner === me)
+  if (!land(from).t) return own
+  const far = own.flatMap((c) => mapDef().territories[c].neighbors).filter((c) => c !== from && land(c).owner === me)
+  return [...new Set([...own, ...far])]
+}
+const isFar = () => source && destination && !mapDef().territories[source].neighbors.includes(destination)
+function choose(code) {
+  const g = G()
+  if (g.phase === 'finished') return
+  if (!mine() || g.pending || playing) return toast(describe(code))
+  if (source === code) source = destination = null
+  else if (targets(source).includes(code)) destination = code
+  else if (land(code).owner === me) {
+    if (total(land(code)) < 2 && g.phase !== 'reinforce') return toast('Deixe ao menos uma tropa na origem.')
+    source = code
+    destination = null
+  } else return toast(describe(code))
+  qty = { i: 0, t: 0, g: 0 }
+  if (g.phase === 'move' && destination) {
+    const t = land(source)
+    if (isFar()) qty.t = Math.min(t.t, total(t) - 1)
+    else qty = { i: Math.max(0, Math.min(t.i, total(t) - 1)), t: 0, g: 0 }
+  }
+  sfx('click')
+  selection()
+  renderDock()
+}
+function selection() {
+  if (!board) return
+  const g = G()
+  board.select(source, destination ? [destination] : targets(source))
+  if (source && destination) board.arrow(source, destination, g.phase === 'move' ? '#17743f' : player(me).color)
+  else board.arrow()
+}
+function steppers(limit) {
+  return KINDS.filter((k) => limit[k])
+    .map((k) => `<div class="card stepper"><span>${UNITS[k].name}</span>${button('less', '−', '', `data-kind="${k}" aria-label="Menos ${UNITS[k].name}"`)}<b>${qty[k]}</b>${button('more', '+', '', `data-kind="${k}" aria-label="Mais ${UNITS[k].name}"`)}</div>`)
+    .join('')
+}
+function limits() {
+  const g = G()
+  if (g.pending) return g.pending.max
+  if (g.phase === 'move' && source) return { i: isFar() ? 0 : land(source).i, t: land(source).t, g: isFar() ? 0 : land(source).g }
+  return { i: 0, t: 0, g: 0 }
+}
+const force = (t) => `<span>${KINDS.filter((k) => t[k]).map((k) => `<b>${t[k]}</b> ${unitName(k, t[k])}`).join(' · ')}</span>`
+function renderDock() {
+  const g = G()
+  if (!g) return
+  const stats = g.players[me]
+  const small = `<span class="only-small row">${button('mission', 'Missão')}${button('cards', 'Cartas ' + stats.cards.length, 'gold')}${button('more_', 'Mais')}</span>`
+  let html
+  if (playing) html = `<span class="headline grow">Batalha em andamento</span>${button('fast', fast ? 'Velocidade normal' : 'Acelerar')}${button('skip', 'Pular animação', 'gold')}`
+  else if (g.phase === 'finished') html = `<span class="headline grow">Vitória de ${g.winners.map(nick).join(' e ')}</span>${host() ? button('rematch', 'Nova partida', 'go') : '<span>Aguardando o anfitrião</span>'}`
+  else if (!owned(me).length) html = '<span class="headline grow">Você foi eliminado. Acompanhe a partida.</span>'
+  else if (!mine()) html = `<span class="headline grow">Vez de ${nick(g.turn)}</span>`
+  else if (g.pending) {
+    const { from, to } = g.pending
+    html = `<span class="headline">Você conquistou ${esc(landName(to))}! Levar mais tropas de ${esc(landName(from))}?</span>${steppers(g.pending.max)}<span class="grow"></span>${button('all_units', 'Levar todas')}${button('transfer', 'Confirmar', 'go')}`
+  } else if (g.phase === 'reinforce') {
+    const canUnit = (k) => button('place', `${UNITS[k].name} · ${UNITS[k].cost}`, k === 'i' ? 'go' : '', `data-kind="${k}" ${off(!source || stats.reserve < UNITS[k].cost)}`)
+    html = `<span class="headline">${source ? esc(landName(source)) : 'Toque num território seu'}<br><span class="red">${stats.reserve} pontos de reforço</span></span>
+      ${KINDS.map(canUnit).join('')}${button('placeAll', 'Tudo em soldados', '', off(!source || !stats.reserve))}<span class="grow"></span>
+      ${button('undo', 'Desfazer')}${button('next', 'Ir para o ataque', 'gold', off(stats.cards.length >= 5))}`
+  } else if (g.phase === 'attack') {
+    if (source && destination) {
+      const a = { ...land(source) }
+      const weakest = a.i ? 'i' : a.g ? 'g' : 't'
+      a[weakest]--
+      const chance = window.WS?.odds(a, land(destination), 1500)
+      html = `<span class="headline">${esc(landName(source))} → ${esc(landName(destination))}<br>${force(land(source))} contra ${force(land(destination))}</span>
+        <span class="headline red">${chance ?? '?'}% de conquista</span><span class="grow"></span>${button('attack', 'Atacar', 'go')}${button('attackAll', 'Até o fim')}${button('next', 'Remanejar', 'gold')}`
+    } else html = `<span class="headline grow">${source ? 'Agora escolha um vizinho destacado' : 'Escolha de onde atacar'}</span>${button('next', 'Remanejar', 'gold')}`
+  } else {
+    html = source && destination
+      ? `<span class="headline">${esc(landName(source))} → ${esc(landName(destination))}${isFar() ? '<br><small>Só tanques vão tão longe</small>' : ''}</span>${steppers(limits())}<span class="grow"></span>${button('move', 'Marchar', 'go', off(!total(qty)))}${button('next', 'Encerrar turno', 'gold')}`
+      : `<span class="headline grow">${source ? 'Escolha o destino' : 'Mova tropas uma vez ou encerre o turno'}</span>${button('next', 'Encerrar turno', 'gold')}`
+  }
+  dock.innerHTML = html + (mine() && !playing && !g.pending && g.phase !== 'finished' ? picker() : '') + small
+}
+// Alternativa ao toque no mapa, para teclado e leitor de tela.
+function picker() {
+  const codes = Object.keys(G().territories).filter((c) => (source && targets(source).includes(c)) || c === source || (land(c).owner === me && (G().phase === 'reinforce' || total(land(c)) > 1)))
+  return `<select class="picker" id="picker" aria-label="Escolher território"><option value="">Escolher na lista…</option>${codes.map((c) => `<option value="${c}">${esc(describe(c))}</option>`).join('')}</select>`
+}
+function missionCard() {
+  const s = G().players[me]
+  const percent = s.progress?.need ? Math.min(100, (100 * s.progress.have) / s.progress.need) : 0
+  return `<div class="card"><span class="red">Sua missão</span><h3>${esc(s.goal)}</h3>${s.progress ? `<div class="meter"><i style="width:${percent}%"></i></div><span class="muted">${s.progress.have} de ${s.progress.need}</span>` : ''}</div>`
+}
+function continentCard() {
+  const rows = Object.values(mapDef().continents || {}).map((c) => {
+    const have = c.territories.filter((t) => land(t).owner === me).length
+    return `<div class="row spread"><span>${esc(c.name)}</span><b class="${have === c.territories.length ? 'green' : ''}">+${c.bonus} · ${have === c.territories.length ? 'seu' : have + '/' + c.territories.length}</b></div>`
+  })
+  return `<div class="card"><span class="red">Bônus de continente</span>${rows.join('')}</div>`
+}
+function sideButtons() {
+  const g = G(), offers = g.offers.filter((a) => a.to === me).length
+  return `${button('cards', 'Cartas na mão: ' + g.players[me].cards.length, 'gold')}
+    ${button('alliances', 'Alianças' + (offers ? ' (' + offers + ')' : ''), offers ? 'go' : '')}
+    ${button('units', 'Tropas e atributos')}${button('log', 'Diário de guerra')}${solo ? '' : chatButton()}
+    ${button('music', ambient ? 'Parar tambores' : 'Tambores de fundo')}`
+}
+function renderGame() {
+  const g = G()
+  const turnKey = [g.turn, g.round, g.phase, !!g.pending].join()
+  if (selectionKey !== turnKey) {
+    source = destination = null
+    qty = { i: 0, t: 0, g: 0 }
+    selectionKey = turnKey
+  }
+  if (destination && !targets(source).includes(destination)) destination = null
+  if (source && land(source).owner !== me) source = destination = null
+  topBar(room.players.map((p) => {
+    const list = owned(p.id)
+    const troops = list.reduce((n, t) => n + total(t), 0)
+    return `<div class="player ${g.turn === p.id ? 'turn' : ''} ${list.length ? '' : 'out'}">${chip(p)}<b>${p.id === me ? 'Você' : esc(p.name)}</b>${room.settings.teams ? '<small>Eq. ' + p.team + '</small>' : ''}<small>${list.length} terr · ${troops} tropas</small></div>`
+  }).join(''))
+  updateClock()
+  let phases = hud.querySelector('.phases')
+  if (!phases) {
+    hud.innerHTML = `<div class="card phases"></div><div class="card tip" hidden></div><div class="tools">${button('zoomIn', '+', 'square', 'aria-label="Aproximar"')}${button('zoomOut', '−', 'square', 'aria-label="Afastar"')}${button('center', icon('globe'), 'square', 'aria-label="Ver o mapa todo"')}</div>`
+    phases = hud.querySelector('.phases')
+  }
+  phases.innerHTML = `<span class="round">Rodada ${g.round}</span>${PHASES.map((k, i) => `<span class="${g.phase === k ? 'active' : ''}">${PHASE_NAMES[i]}</span>`).join('')}`
+  side.innerHTML = `${g.contenders.length && g.phase !== 'finished' ? `<div class="card red">Vitória iminente: ${g.contenders.map(nick).join(', ')}</div>` : ''}
+    ${missionCard()}${continentCard()}${g.event ? `<div class="card">${esc(g.event)}</div>` : ''}${sideButtons()}`
+  renderDock()
+  if (!playing) selection()
+  if (g.phase === 'finished' && !playing && panelName !== 'victory') victory()
+  if (g.phase !== 'finished' && panelName === 'victory') modal.close()
+}
+function updateClock() {
+  const el = $('#timer')
+  if (!el || !room?.game) return
+  const left = Math.max(0, Math.ceil((G().deadline - Date.now() - clockDiff) / 1000))
+  el.textContent = Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0')
+  el.classList.toggle('urgent', left <= 10)
+  if (mine() && left <= 5 && left > 0 && lastTick !== left) sfx('tick')
+  lastTick = left
+}
+
+/* ---------- janelas ---------- */
+function open(name, title, html, wide = false) {
+  panelName = name
+  modal.className = wide ? 'wide' : ''
+  modal.innerHTML = `<div class="row spread"><h2 id="modal-title">${title}</h2>${square('close', 'x', 'Fechar')}</div>${html}<p class="red" role="alert" id="modal-error"></p>`
+  if (!modal.open) modal.showModal()
+}
+modal.onclose = () => (panelName = panelName === 'victory' ? 'victory' : null)
+function help() {
+  open('help', 'Como jogar', `
+    <h3>1 · Reforçar</h3><p>Todo turno você recebe pontos (mínimo 3, mais bônus de continente). Soldado custa 1, artilharia 2, tanque 3. Pontos não usados ficam guardados.</p>
+    <h3>2 · Atacar</h3><p>Escolha um território seu e um vizinho inimigo. Cada lado rola até 3 dados; empate é da defesa. O tanque soma +1 ao atacar e aguenta dois golpes. A artilharia bombardeia antes do primeiro dado.</p>
+    <h3>3 · Remanejar</h3><p>Uma movimentação por turno. Só tanques andam dois territórios.</p>
+    <h3>Cartas</h3><p>Quem conquista um território no turno ganha uma carta. Três iguais ou três diferentes valem reforços cada vez maiores: 4, 6, 8, 10, 12, 15… Com 5 cartas, a troca é obrigatória.</p>
+    <h3>Vitória</h3><p>Cumpra sua missão e mantenha até o fim da rodada.</p>
+    <h3>Tabuleiro</h3><p>Arraste para mover, use a roda do mouse ou dois dedos para aproximar.</p>`)
+}
+function units() {
+  const color = room && me ? player(me).color : '#d6301f'
+  const img = unitPictures(color)
+  const pips = (n) => '<span class="pips">' + [1, 2, 3].map((i) => `<i class="${i <= n ? 'f' : ''}"></i>`).join('') + '</span>'
+  open('units', 'Cada peça tem um trabalho', `<div class="units">${KINDS.map((k) => {
+    const u = UNITS[k]
+    return `<section class="card"><img src="${img[k] || ''}" alt="${u.name}"><h2>${u.name}</h2><p class="red">${u.role}</p><div class="stat"><span>Custo</span>${pips(u.cost)}</div><div class="stat"><span>Ataque</span>${pips(u.stats[0])}</div><div class="stat"><span>Defesa</span>${pips(u.stats[1])}</div>${u.rows.map(([a, b]) => `<div class="stat"><span>${a}</span><b>${b}</b></div>`).join('')}</section>`
+  }).join('')}</div>`, true)
+}
+function landSvg(code) {
+  const parts = shapes[room.map][code].p
+  const xs = parts.flat().map((p) => p[0]), ys = parts.flat().map((p) => p[1])
+  const x = Math.min(...xs), y = Math.min(...ys)
+  return `<svg class="land" viewBox="${x - 2} ${y - 2} ${Math.max(...xs) - x + 4} ${Math.max(...ys) - y + 4}" aria-hidden="true"><path d="${parts.map((p) => 'M' + p.join('L') + 'Z').join('')}" fill="#ffd98a" stroke="#1d1b16" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>`
+}
+function cards() {
+  const deal = panelName !== 'cards' || !modal.open
+  const g = G(), hand = g.players[me].cards, img = unitPictures(player(me).color)
+  cardPick = cardPick.filter((i) => i < hand.length)
+  const head = { i: '#c92a1a', t: '#1d5fc4', g: '#17743f', x: '#1d1b16' }
+  const list = hand.map((c, i) => button('pickCard', `<strong>${c.territory ? esc(landName(c.territory)) : 'Coringa'}</strong>${c.territory ? landSvg(c.territory) : '<span></span>'}${c.kind === 'x' ? '<span class="row">' + KINDS.map((k) => `<img src="${img[k]}" alt="" style="width:36px;height:36px">`).join('') + '</span>' : `<img src="${img[c.kind]}" alt="">`}<span>${c.kind === 'x' ? 'Qualquer peça' : UNITS[c.kind].name}</span>`, deal ? 'playcard deal' : 'playcard', `data-n="${i}" aria-pressed="${cardPick.includes(i)}" style="--head:${head[c.kind]};--n:${i}"`)).join('')
+  const can = mine() && g.phase === 'reinforce' && cardPick.length === 3 && !playing
+  open('cards', `Próxima troca vale ${g.tradeValue} reforços`, `<div class="hand">${list || '<p>Nenhuma carta ainda. Conquiste um território para ganhar uma no fim do turno.</p>'}</div>
+    <p>Marque três cartas iguais ou três diferentes. O coringa substitui qualquer uma. Território da carta que já é seu ganha +2 soldados.</p>${button('trade', 'Trocar as 3 marcadas', 'go', off(!can))}`, true)
+}
+function alliances() {
+  const g = G(), rounds = $('#rounds')?.value || '2'
+  const rows = room.players
+    .filter((p) => p.id !== me && owned(p.id).length)
+    .map((p) => {
+      const offer = g.offers.find((a) => a.from === p.id && a.to === me)
+      const pact = g.alliances.find((a) => [me, p.id].includes(a.from) && [me, p.id].includes(a.to))
+      const attr = `data-id="${p.id}"`
+      const state = pact ? 'Até a rodada ' + pact.until : allied(p.id) ? 'Sua equipe' : offer ? `${offer.rounds} rod. ${button('accept', 'Aceitar', 'gold', attr)}${button('reject', 'Recusar', '', attr)}` : g.offers.some((a) => a.from === me && a.to === p.id) ? 'Proposta enviada' : button('offer', 'Propor trégua', '', attr)
+      return `<div class="card seat">${chip(p)}<b class="grow">${esc(p.name)}</b>${state}</div>`
+    })
+    .join('')
+  open('alliances', 'Alianças', `<p>Aliados não se atacam durante o acordo.</p><label class="option">Duração <select id="rounds">${[1, 2, 3].map((n) => `<option ${n == rounds ? 'selected' : ''} value="${n}">${n} rodada(s)</option>`).join('')}</select></label><div class="col">${rows}</div>`)
 }
 function chat() {
   const value = $('#message')?.value || ''
-  openPanel(
-    'chat',
-    'Chat da sala',
-    `<div id="messages">${room.chat.map((m) => `<p><b>${esc(m.name)}</b> ${esc(m.message)}</p>`).join('') || '<p class="muted">Ainda não há mensagens.</p>'}</div>
-    <form class="row" id="send"><input id="message" value="${esc(value)}" maxlength="180" autocomplete="off" placeholder="Escreva uma mensagem" required>
-    <button aria-label="Enviar" class="brass">${icon('send')}</button></form>`,
-  )
-  $('#messages').scrollTop = $('#messages').scrollHeight
+  open('chat', 'Chat da sala', `<div id="messages">${room.chat.map((m) => `<p><b>${esc(m.name)}</b> ${esc(m.message)}</p>`).join('') || '<p class="muted">Ainda não há mensagens.</p>'}</div>
+    <form class="row" id="send"><input id="message" value="${esc(value)}" maxlength="180" autocomplete="off" required aria-label="Mensagem"><button class="gold">Enviar</button></form>`)
+  $('#messages').scrollTop = 1e6
   $('#message').focus()
   $('#send').onsubmit = (e) => {
     e.preventDefault()
     const message = $('#message').value.trim()
-    if (message) {
-      $('#message').value = ''
-      request({ type: 'chat', message })
-    }
+    $('#message').value = ''
+    if (message) request({ type: 'chat', message })
   }
 }
-function allied(id) {
-  return (
-    (room.settings.teams && player(id).team === my().team) ||
-    room.game.alliances.some((a) => [a.to, a.from].includes(me) && [a.to, a.from].includes(id))
-  )
-}
-function diplomacy() {
-  const g = room.game
-  const rounds = $('#rounds')?.value || '2'
-  openPanel(
-    'diplomacy',
-    'Alianças',
-    `
-    <p>Durante um acordo, nenhum dos dois pode atacar o outro. A rodada atual já conta.</p>
-    <label class="option">Duração <select id="rounds">${[1, 2, 3].map((n) => `<option ${n == rounds ? 'selected' : ''} value="${n}">${n} rodada(s)</option>`).join('')}</select></label>
-    ${room.players
-      .filter((p) => p.id !== me && territoryCount(p.id))
-      .map((p) => {
-        const offer = g.offers.find((a) => a.from === p.id && a.to === me)
-        const pact = g.alliances.find((a) => [me, p.id].includes(a.from) && [me, p.id].includes(a.to))
-        const attr = 'data-id="' + p.id + '"'
-        return `<div class="row seat">${chip(p)}<b class="grow">${esc(p.name)}</b>${
-          pact
-            ? 'Até a rodada ' + pact.until
-            : allied(p.id)
-              ? 'Sua equipe'
-              : offer
-                ? offer.rounds +
-                  ' rod. ' +
-                  button('accept', 'Aceitar', 'brass', attr) +
-                  button('reject', icon('x'), 'outline', attr + ' aria-label="Recusar"')
-                : g.offers.some((a) => a.from === me && a.to === p.id)
-                  ? 'Enviada'
-                  : button('offer', 'Propor', 'outline', attr)
-        }</div>`
-      })
-      .join('')}
-    ${g.alliances.length ? '<h3>Acordos ativos</h3>' + g.alliances.map((a) => `<p>${nick(a.from)} e ${nick(a.to)} · até a rodada ${a.until}</p>`).join('') : ''}`,
-  )
+function victory() {
+  const g = G()
+  open('victory', g.winners.includes(me) ? 'Vitória!' : 'Fim da partida', `<p>${g.winners.map(nick).join(' e ')} venceu na rodada ${g.round}.</p>
+    <div class="col">${room.players.map((p) => `<div class="card seat">${chip(p)}<b class="grow">${esc(p.name)}</b><span>${owned(p.id).length} territórios</span></div>`).join('')}</div>
+    <div class="row wrap">${host() ? button('rematch', 'Nova partida', 'go') : ''}${button('close', 'Ver o tabuleiro')}</div>`)
 }
 
-const territoryCount = (id) => Object.values(room.game.territories).filter((t) => t.owner === id).length
-const territoryName = (id) => maps[room.map].territories[id]?.name
-const phaseNames = {
-  reinforce: 'Reforços',
-  attack: 'Ataque',
-  move: 'Remanejamento',
-  finished: 'Fim da partida',
-}
-function disposeMap() {
-  observer?.disconnect()
-  vector?.remove()
-  observer = vector = source = destination = selectionTurn = null
-}
-function mountGame() {
-  delete app.dataset.victory
-  app.innerHTML = `<section class="board box"><div id="turn"></div><div id="map"></div><div id="orders"></div></section>
-    <aside class="box"><div id="stats"></div><div id="log"></div></aside>`
-  const def = maps[room.map]
-  vector = new jvm.Map({
-    container: window.jQuery('#map'),
-    map: def.vector,
-    backgroundColor: 'transparent',
-    zoomOnScroll: false,
-    zoomMax: 6,
-    regionStyle: {
-      initial: { stroke: '#142434', 'stroke-width': room.map === 'classic' ? 3 : 1, 'stroke-opacity': 1 },
-      hover: { 'fill-opacity': 0.76, cursor: 'pointer' },
-    },
-    labels: { regions: { render: (code) => String(room.game.territories[code].troops) } },
-    regionLabelStyle: {
-      initial: { fill: '#fff4da', 'font-size': '15', 'font-family': 'Source', 'font-weight': '800' },
-    },
-    onRegionTipShow: (event, tip, code) => {
-      const t = room.game.territories[code]
-      tip.text(territoryName(code) + ' · ' + player(t.owner).name + ' · ' + t.troops + ' tropa(s)')
-    },
-  })
-  let down
-  const map = $('#map')
-  map.addEventListener('pointerdown', (e) => {
-    down = e
-  })
-  map.addEventListener('pointerup', (e) => {
-    const code = e.target.dataset.code
-    if (
-      code &&
-      down?.pointerId === e.pointerId &&
-      Math.hypot(e.clientX - down.clientX, e.clientY - down.clientY) < 7
-    )
-      choose(code)
-    down = null
-  })
-  map.addEventListener('keydown', (e) => {
-    if (e.target.dataset.code && ['Enter', ' '].includes(e.key)) {
-      e.preventDefault()
-      choose(e.target.dataset.code)
-    }
-  })
-  // During a viewport change the grid can briefly collapse. jVectorMap divides by
-  // the preceding base scale, so even a single zero-size update breaks future zooms.
-  const instance = vector
-  window.jQuery(window).off('resize', instance.onResize)
-  observer = new ResizeObserver(() => {
-    if (instance !== vector || !map.clientWidth || !map.clientHeight) return
-    if (instance.container.width() > 0 && instance.container.height() > 0) instance.updateSize()
-  })
-  observer.observe(map)
-}
-function targets(from) {
-  const g = room.game
-  if (!from || g.phase === 'reinforce' || g.territories[from].troops < 2) return []
-  return maps[room.map].territories[from].neighbors.filter((to) => {
-    const id = g.territories[to].owner
-    return g.phase === 'move' ? id === me : id !== me && !allied(id)
-  })
-}
-function choose(id) {
-  const g = room.game,
-    t = g.territories[id]
-  if (g.phase === 'finished') return
-  if (g.turn !== me || g.pending)
-    return notice(territoryName(id) + ' · ' + player(t.owner).name + ' · ' + t.troops + ' tropa(s)')
-  if (source === id) source = destination = null
-  else if (targets(source).includes(id)) destination = id
-  else if (t.owner === me) {
-    if (t.troops < 2 && g.phase !== 'reinforce') return notice('Deixe ao menos uma tropa na origem.')
-    source = id
-    destination = null
-  } else
-    return notice(
-      g.phase === 'reinforce'
-        ? 'Escolha um território seu.'
-        : 'Escolha primeiro a origem e depois um vizinho destacado.',
-    )
-  count = g.phase === 'reinforce' ? g.players[me].reserve : 1
-  orders()
-}
-function updateClock() {
-  if (!$('#timer') || !room?.game) return
-  const time = Math.max(0, Math.ceil((room.game.deadline - Date.now() - clockDiff) / 1000))
-  $('#timer').textContent = Math.floor(time / 60) + ':' + String(time % 60).padStart(2, '0')
-  $('#timer').classList.toggle('urgent', time <= 10)
-}
-function quantity(min, max) {
-  count = Math.max(min, Math.min(count, max))
-  return `<div class="quantity">${square('less', 'minus', 'Diminuir')}<input aria-label="Quantidade de tropas" type="number" id="amount" min="${min}" max="${max}" value="${count}">${square('more', 'plus', 'Aumentar')}${button('max', 'Máx.', 'text')}</div>`
-}
-function orders() {
-  const g = room.game,
-    mine = g.turn === me,
-    moves = targets(source)
-  for (const [code, region] of Object.entries(vector.regions)) {
-    const t = g.territories[code]
-    region.element.setStyle('fill', player(t.owner).color)
-    region.element.label.node.textContent = t.troops
-    const shape = region.element.shape.node
-    shape.setAttribute('tabindex', '0')
-    shape.setAttribute('role', 'button')
-    shape.setAttribute(
-      'aria-label',
-      territoryName(code) + ' · ' + player(t.owner).name + ' · ' + t.troops + ' tropas',
-    )
-    shape.classList.toggle(
-      'dim',
-      !!source && g.phase !== 'reinforce' && !moves.includes(code) && source !== code,
-    )
-    shape.classList.toggle('chosen', source === code || destination === code)
-  }
-  const stats = g.players[me]
-  let text = '',
-    controls = ''
-  if (g.phase === 'finished') {
-    text = 'Vitória de ' + g.winners.map(nick).join(' e ')
-    controls = host() ? button('rematch', 'Nova partida', 'brass') : 'Aguardando o anfitrião'
-  } else if (!territoryCount(me)) {
-    text = 'Você foi eliminado. Acompanhe a partida.'
-  } else if (!mine) {
-    text = 'Aguarde o turno de ' + nick(g.turn) + '.'
-  } else if (g.pending) {
-    text = 'Território conquistado!'
-    controls = button('transferPanel', 'Enviar tropas', 'brass')
-  } else if (g.phase === 'reinforce') {
-    text = source ? territoryName(source) : 'Escolha um território seu para reforçar.'
-    controls =
-      `<b>Reserva · ${stats.reserve}</b>` +
-      (source ? quantity(1, stats.reserve) + button('place', 'Reforçar', 'primary') : '')
-  } else {
-    const attack = g.phase === 'attack'
-    text = !source
-      ? 'Escolha uma origem com duas ou mais tropas.'
-      : territoryName(source) +
-        (destination
-          ? ' → ' + territoryName(destination)
-          : moves.length
-            ? ' · Escolha um vizinho destacado.'
-            : ' · Sem vizinhos disponíveis.')
-    if (destination)
-      controls = attack
-        ? button('attack', icon('dices') + 'Atacar', 'primary') + button('all', 'Até o fim', 'outline')
-        : quantity(1, g.territories[source].troops - 1) + button('move', 'Mover e encerrar', 'primary')
-    controls += button('next', (attack ? 'Remanejar' : 'Fim do turno') + icon('chevron-right'), 'brass')
-  }
-  $('#orders').innerHTML = `<div class="orderText">${text}</div><div class="row wrap">${controls}</div>`
-}
-function transferPanel() {
-  const p = room.game.pending
-  count = 0
-  openPanel(
-    'transfer',
-    'Território conquistado!',
-    `<p>${territoryName(p.from)} → ${territoryName(p.to)}</p>
-    <p>Uma tropa já ocupou o território. Quantas tropas extras deseja mover?</p>
-    <div class="row wrap">${quantity(0, p.max)}${button('transfer', 'Confirmar', 'primary')}</div>`,
-  )
-}
-function renderGame() {
-  const g = room.game,
-    mine = g.turn === me,
-    finished = g.phase === 'finished'
-  if (!vector) mountGame()
-  const turnKey = [g.turn, g.round, g.phase, !!g.pending].join()
-  if (selectionTurn !== turnKey) {
-    source = destination = null
-    selectionTurn = turnKey
-    if (panel === 'transfer') modal.close()
-  }
-  if (destination && !targets(source).includes(destination)) destination = null
-  $('#turn').innerHTML = `<div class="row spread wrap">
-    <div><div class="eyebrow">Rodada ${g.round} · ${maps[room.map].name}</div>
-      <h2>${finished ? 'Fim da partida' : chip(player(g.turn)) + (mine ? 'Sua vez' : 'Vez de ' + nick(g.turn))}</h2>
-    </div>
-    <div class="row phases">${['reinforce', 'attack', 'move'].map((k, i) => `<span class="${k === g.phase ? 'active' : ''}">${i + 1}. ${phaseNames[k]}</span>`).join('')}</div>
-    ${finished ? '' : '<div class="row timer">' + icon('clock') + '<b id="timer"></b></div>'}</div>
-    ${g.contenders.length && !finished ? `<div class="alert">Vitória iminente · ${g.contenders.map(nick).join(', ')}</div>` : ''}
-    ${g.event ? `<div class="event">${esc(g.event)}</div>` : ''}`
-  updateClock()
-  orders()
-  const stats = g.players[me],
-    offers = g.offers.filter((a) => a.to === me).length
-  $('#stats').innerHTML = `<h3>${icon('target')} Sua missão</h3><p>${esc(stats.goal)}</p>
-    <div class="row spread"><h3>Jogadores</h3><small title="Territórios e tropas no mapa">Terr. / Tropas</small></div>
-    ${room.players
-      .map((p) => {
-        const list = Object.values(g.territories).filter((t) => t.owner === p.id)
-        return `<div class="row score ${list.length ? '' : 'out'} ${g.turn === p.id ? 'active' : ''}">${chip(p)}
-        <b class="grow">${esc(p.name)} ${p.id === me ? '(você)' : ''} ${p.bot ? icon('bot') : ''}</b>
-        ${room.settings.teams ? 'Eq. ' + p.team : ''}
-        <span>${list.length} / ${list.reduce((n, t) => n + t.troops, 0)}</span>
-      </div>`
-      })
-      .join('')}
-    <div class="row wrap sideActions">${button('cards', icon('layers') + 'Cartas · ' + stats.cards.length, 'outline')}
-    ${button('diplomacy', icon('handshake') + 'Alianças' + (offers ? ' (' + offers + ')' : ''), offers ? 'brass' : 'outline')}
-    ${chatButton()}</div><h3>Diário de guerra</h3>`
-  $('#log').innerHTML = g.log
-    .slice()
-    .reverse()
-    .map((l) => `<div>${esc(l)}</div>`)
-    .join('')
-  if (mine && g.pending && !modal.open) transferPanel()
-  if (finished && !modal.open && !app.dataset.victory) {
-    app.dataset.victory = 'true'
-    openPanel(
-      'victory',
-      icon('trophy') + ' Vitória!',
-      `<p>${g.winners.map(nick).join(' e ')} · Rodada ${g.round}</p>${host() ? button('rematch', 'Nova partida', 'primary') : button('close', 'Ver tabuleiro', 'brass')}`,
-    )
-  }
-}
-
+/* ---------- controles ---------- */
+document.addEventListener('pointerdown', unlock, { once: true })
 document.addEventListener('change', (e) => {
   const el = e.target
+  if (el.id === 'picker') return el.value && choose(el.value)
   if (el.dataset.team) request({ type: 'team', id: el.dataset.team, team: el.value })
-  if (['teams', 'events', 'seconds', 'mode'].includes(el.id)) {
-    request({
-      type: 'settings',
-      settings: {
-        [el.id]: el.id === 'seconds' ? Number(el.value) : el.id === 'mode' ? el.value : el.checked,
-      },
-    })
-  }
-  if (el.id === 'amount') amount(0)
+  if (['teams', 'events', 'seconds', 'mode'].includes(el.id)) request({ type: 'settings', settings: { [el.id]: el.id === 'seconds' ? Number(el.value) : el.id === 'mode' ? el.value : el.checked } })
 })
-function amount(delta) {
-  const el = $('#amount')
-  if (el) el.value = count = Math.max(+el.min, Math.min(+el.max, Math.trunc(Number(el.value)) + delta))
+const act = async (action) => {
+  if (playing) return
+  await request(action)
 }
 document.addEventListener('click', async (e) => {
-  const btn = e.target.closest('button')
+  const btn = e.target.closest('button[data-action]')
   if (!btn) return
-  const { action, id, map, color, code } = btn.dataset
-  if (action !== 'sound') beep()
+  const { action, id, map, color, code, kind, n } = btn.dataset
+  if (!['sound', 'less', 'more'].includes(action)) sfx('click')
   switch (action) {
     case 'createTab':
     case 'joinTab':
-      home(action === 'joinTab', $('#code')?.value || codeFromURL(), $('#name').value)
-      break
+      return home(action === 'joinTab', $('#code')?.value || codeFromURL(), $('#name').value)
     case 'dice': {
       const names = ['Corvo', 'Lince', 'Falcão', 'Tigre', 'Águia', 'Lobo', 'Leão', 'Raposa', 'Puma', 'Urso']
-      $('#name').value =
-        names[Math.floor(Math.random() * names.length)] + ' ' + Math.floor(10 + Math.random() * 90)
-      break
+      $('#name').value = names[Math.floor(Math.random() * names.length)] + ' ' + Math.floor(10 + Math.random() * 90)
+      return
     }
+    case 'solo': return startSolo()
     case 'resume':
+      solo = false
       return request({ type: 'state', code, token: localStorage[key(code)] })
-    case 'sound':
-      sound = !sound
-      localStorage.sound = sound ? 'on' : 'off'
-      beep()
-      tools()
-      break
-    case 'close':
-      modal.close()
-      break
-    case 'help':
-      help()
-      break
-    case 'invite': {
-      const url = invite(room.code)
+    case 'resumeSolo': {
       try {
-        await navigator.clipboard.writeText(url)
-        notice('Link de convite copiado!')
+        const saved = JSON.parse(localStorage['warseason-solo'])
+        soloRoom = saved.room
+        solo = true
+        return request({ type: 'state', code: soloRoom.code, token: saved.token })
       } catch {
-        openPanel(
-          'invite',
-          'Convide seus amigos',
-          `<p>Compartilhe o código <b>${room.code}</b> ou copie o link.</p><input id="url" value="${esc(url)}" readonly>`,
-        )
-        $('#url').select()
-        if (document.execCommand('copy')) {
-          modal.close()
-          notice('Link de convite copiado!')
-        }
+        delete localStorage['warseason-solo']
+        return home()
       }
-      break
     }
+    case 'sound':
+      setMuted(!isMuted())
+      if (isMuted()) { ambient = false; music(false) } else sfx('click')
+      btn.outerHTML = square('sound', isMuted() ? 'volume-x' : 'volume-2', isMuted() ? 'Ativar som' : 'Desativar som')
+      return
+    case 'music':
+      ambient = !ambient
+      music(ambient)
+      return renderGame()
+    case 'close': return modal.close()
+    case 'help': return help()
+    case 'units': return units()
+    case 'invite':
+      try {
+        await navigator.clipboard.writeText(invite(room.code))
+        toast('Link de convite copiado!')
+      } catch {
+        open('invite', 'Convide seus amigos', `<p>Código <b>${room.code}</b></p><input readonly value="${esc(invite(room.code))}" aria-label="Link">`)
+      }
+      return
     case 'leave':
-      openPanel(
-        'leave',
-        'Sair da sala?',
-        `<p>${room.game && room.game.phase !== 'finished' ? 'Um bot assumirá suas tropas. Para voltar depois, apenas feche a aba.' : 'Sua vaga será liberada.'}</p>
-      <div class="row">${button('close', 'Cancelar', 'outline')}${button('confirmLeave', 'Sair da sala', 'primary')}</div>`,
-      )
-      break
-    case 'confirmLeave':
-      return request({ type: 'leave' })
-    case 'vote':
-      return request({ type: 'vote', map })
-    case 'color':
-      return request({ type: 'color', color })
-    case 'ready':
-      return request({ type: 'ready', ready: !my().ready })
-    case 'remove':
-      return request({ type: 'remove', id })
-    case 'chat':
-      chat()
-      break
-    case 'diplomacy':
-      diplomacy()
-      break
-    case 'offer':
-      return request({ type: 'offer', to: id, rounds: Number($('#rounds').value) })
-    case 'accept':
-    case 'reject':
-      return request({ type: 'reply', from: id, accept: action === 'accept' })
-    case 'cards': {
-      const g = room.game,
-        cards = g.players[me].cards
-      openPanel(
-        'cards',
-        'Suas cartas',
-        `<p>${cards.map(esc).join(' · ') || 'Nenhuma carta ainda.'}</p>
-        <p>Conquiste um território para ganhar uma carta ao fim do turno. Troque três iguais ou três diferentes por cinco tropas durante os reforços.</p>
-        ${button('trade', 'Trocar cartas', 'brass', disabled(g.turn !== me || g.phase !== 'reinforce' || cards.length < 3))}`,
-      )
-      break
-    }
-    case 'trade':
-      modal.close()
-      return request({ type: action })
-    case 'less':
-      amount(-1)
-      break
-    case 'more':
-      amount(1)
-      break
-    case 'max':
-      amount(Infinity)
-      break
-    case 'transferPanel':
-      transferPanel()
-      break
-    case 'transfer':
-    case 'place':
-    case 'move':
-      amount(0)
-      return request({ type: action, count, from: source, to: action === 'place' ? source : destination })
-    case 'attack':
-    case 'all':
-      return request({ type: 'attack', from: source, to: destination, all: action === 'all' })
-    case 'next':
+      return open('leave', 'Sair da sala?', `<p>${room.game && G().phase !== 'finished' && !solo ? 'Um bot assume suas tropas. Para voltar depois, apenas feche a aba.' : 'Sua vaga será liberada.'}</p><div class="row">${button('close', 'Cancelar')}${button('confirmLeave', 'Sair da sala', 'go')}</div>`)
+    case 'confirmLeave': return solo ? forget(room.code) : request({ type: 'leave' })
+    case 'vote': return request({ type: 'vote', map })
+    case 'color': return request({ type: 'color', color })
+    case 'ready': return request({ type: 'ready', ready: !player(me).ready })
+    case 'remove': return request({ type: 'remove', id })
     case 'bot':
     case 'start':
     case 'rematch':
+      modal.close()
       return request({ type: action })
+    case 'chat': return chat()
+    case 'alliances': return alliances()
+    case 'offer': return request({ type: 'offer', to: id, rounds: Number($('#rounds').value) })
+    case 'accept':
+    case 'reject': return request({ type: 'reply', from: id, accept: action === 'accept' })
+    case 'log': return open('log', 'Diário de guerra', G().log.slice().reverse().map((l) => `<p>${esc(l)}</p>`).join(''))
+    case 'mission': return open('mission', 'Missão e continentes', `<div class="col">${missionCard()}${continentCard()}</div>`)
+    case 'more_': return open('more', 'Mais', `<div class="col">${sideButtons()}</div>`)
+    case 'cards':
+      cardPick = []
+      return cards()
+    case 'pickCard': {
+      const i = Number(n)
+      cardPick = cardPick.includes(i) ? cardPick.filter((c) => c !== i) : [...cardPick, i].slice(-3)
+      return cards()
+    }
+    case 'trade':
+      modal.close()
+      return act({ type: 'trade', cards: cardPick })
+    case 'zoomIn': return board?.zoom(1.35)
+    case 'zoomOut': return board?.zoom(1 / 1.35)
+    case 'center': return board?.center()
+    case 'skip':
+      skip = true
+      return board?.setSpeed(30)
+    case 'fast':
+      fast = !fast
+      localStorage.fast = fast ? 'on' : 'off'
+      board?.setSpeed(fast ? 2.4 : 1)
+      return renderDock()
+    case 'less':
+    case 'more': {
+      const max = limits()
+      const g = G()
+      const room_ = total(land(g.pending ? g.pending.from : source)) - 1
+      const next = qty[kind] + (action === 'more' ? 1 : -1)
+      if (next < 0 || next > max[kind] || (action === 'more' && total(qty) >= room_)) return
+      qty[kind] = next
+      sfx('click')
+      return renderDock()
+    }
+    case 'all_units': {
+      let room_ = total(land(G().pending.from)) - 1
+      for (const k of ['t', 'g', 'i']) {
+        qty[k] = Math.min(G().pending.max[k], room_)
+        room_ -= qty[k]
+      }
+      return renderDock()
+    }
+    case 'place': return act({ type: 'place', to: source, unit: kind, count: 1 })
+    case 'placeAll': return act({ type: 'place', to: source, unit: 'i', count: G().players[me].reserve })
+    case 'undo': return act({ type: 'undo' })
+    case 'next': return act({ type: 'next' })
+    case 'attack':
+    case 'attackAll': return act({ type: 'attack', from: source, to: destination, all: action === 'attackAll' })
+    case 'transfer': return act({ type: 'transfer', units: { ...qty } })
+    case 'move': return act({ type: 'move', from: source, to: destination, units: { ...qty } })
   }
 })
-const initial = codeFromURL()
-const suggestedName = new URLSearchParams(location.hash.slice(1)).get('nome')
-home(!!initial, initial, suggestedName?.slice(0, 20) || undefined)
-if (suggestedName) history.replaceState(null, '', location.pathname + location.search)
-if (initial && sessionStorage[key(initial)])
-  request({ type: 'state', code: initial, token: sessionStorage[key(initial)] })
-setInterval(updateClock, 500)
-pollState()
+// A velocidade acelerada por "Pular" volta ao normal quando a fila termina.
+setInterval(() => {
+  updateClock()
+  if (!playing) board?.setSpeed(fast ? 2.4 : 1)
+}, 500)
+
+addEventListener('load', () => {
+  const code = codeFromURL()
+  home()
+  if (code && sessionStorage[key(code)]) request({ type: 'state', code, token: sessionStorage[key(code)] })
+  loop()
+})

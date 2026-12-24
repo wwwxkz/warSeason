@@ -1,5 +1,5 @@
 import { maps } from './maps.js'
-import { act, botTurn, startGame, timeout } from './engine.js'
+import { act, botStep, startGame, timeout } from './engine.js'
 
 export const palette = [
   '#e35744',
@@ -14,6 +14,10 @@ export const palette = [
 const commanders = ['Aurora', 'César', 'Vitória', 'Dante', 'Atena', 'Artur']
 const alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789'
 const random = (n) => crypto.getRandomValues(new Uint32Array(1))[0] % n
+// crypto.randomUUID is missing on plain http pages, getRandomValues is not.
+const newId = () =>
+  Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('')
+const botDelay = () => 900 + random(501)
 export const newCode = () => Array.from({ length: 6 }, () => alphabet[random(alphabet.length)]).join('')
 export const createRoom = (code) => ({
   code,
@@ -60,8 +64,8 @@ function addPlayer(room, name, bot) {
       }),
     )
   const player = {
-    id: crypto.randomUUID(),
-    token: bot ? null : crypto.randomUUID(),
+    id: newId(),
+    token: bot ? null : newId(),
     color: room.players.length
       ? colors.sort((a, b) => distance(b) - distance(a))[0]
       : colors[random(colors.length)],
@@ -91,30 +95,48 @@ function tally(room) {
 export function advance(room, now = Date.now()) {
   const game = room.game
   if (!game || game.phase === 'finished') return false
+  // Games saved under the previous rules cannot be resumed: send the room back to the lobby.
+  if (!game.events) {
+    room.game = null
+    room.players.forEach((p) => (p.ready = p.bot))
+    room.revision++
+    return true
+  }
+  let delay = botDelay()
   if (room.players.find((p) => p.id === game.turn)?.bot) {
     if (now < room.botAt) return false
-    botTurn(room)
+    const seq = room.seq
+    botStep(room)
+    // Give people time to read the dice.
+    if (game.events.some((e) => e.seq > seq && e.type === 'dice')) delay = 2500
   } else {
     if (now < game.deadline) return false
     timeout(room)
   }
-  room.botAt = now + 1800
+  room.botAt = now + delay
   room.revision++
   return true
 }
 
 export function view(room, me) {
   const publicRoom = structuredClone(room)
-  if (!room.game) publicRoom.palette = palette
+  const game = publicRoom.game
+  if (!game) publicRoom.palette = palette
+  else {
+    // The draw pile would give away what the others are holding.
+    delete game.deck
+    delete game.discard
+  }
   for (const p of publicRoom.players) {
     delete p.token
-    if (p.id !== me && publicRoom.game) {
-      const stats = publicRoom.game.players[p.id]
-      stats.cardCount = stats.cards.length
+    if (!game) continue
+    const stats = game.players[p.id]
+    stats.cardCount = stats.cards.length
+    if (p.id !== me) {
       delete stats.cards
       delete stats.goal
-      delete stats.needed
-      delete stats.minimum
+      delete stats.progress
+      delete stats.mission
     }
   }
   return publicRoom
@@ -166,7 +188,7 @@ export function apply(room, data) {
       if (data.turn != null) check(data.turn === room.game.deadline, 'Este turno já passou.')
       const previous = room.game.turn
       act(room, me.id, data)
-      if (room.game.turn !== previous) room.botAt = Date.now() + 1800
+      if (room.game.turn !== previous) room.botAt = Date.now() + botDelay()
     } else {
       switch (type) {
         case 'bot':
@@ -222,7 +244,7 @@ export function apply(room, data) {
             'Escolha ao menos duas equipes.',
           )
           startGame(room)
-          room.botAt = Date.now() + 1800
+          room.botAt = Date.now() + botDelay()
           break
         default:
           check(false, 'Ação desconhecida.')

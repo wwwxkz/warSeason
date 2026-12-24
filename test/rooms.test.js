@@ -74,7 +74,7 @@ test('HTTP · convite, autenticação, votação, prontidão, sigilo, retorno e 
   assert.ok(room.game.players[alice.me].goal)
   assert.ok(!JSON.stringify(room).includes(b))
   await post('join', null, { name: 'Eve' }, true)
-  await post('place', b, { to: 'BR', count: 1 }, true)
+  await post('place', b, { to: 'BR', unit: 'i', count: 1 }, true)
   await post('chat', a, { message: 'Olá' })
   assert.equal((await post('state', b)).room.chat[0].message, 'Olá')
   await stop()
@@ -107,7 +107,7 @@ test('Capacidade de seis, validade das escolhas, revogação da prontidão e rev
   assert.throws(() => run('start'))
   run('ready', { ready: true })
   run('start')
-  assert.equal(room.game.players[room.host].needed, 42)
+  assert.equal(room.game.players[room.host].progress.need, 42)
   assert.throws(() => run('rematch'))
   room.game.phase = 'finished'
   run('rematch')
@@ -160,4 +160,44 @@ test('HTTP · volume sem escrita sinaliza falha, mantém a sala salva e se recup
   assert.equal((await post(create)).status, 200)
   assert.equal((await post({ type: 'join', code: auth.code, name: 'Beto' })).status, 200)
   assert.equal((await readdir(dir)).length, 2)
+})
+
+test('Ações da sala: passos de bot ritmados, sigilo de cartas e salas antigas', async () => {
+  const { apply, createRoom, advance, view } = await import('../rooms.js')
+  const room = createRoom('ABCDEF')
+  const { token, me } = apply(room, { type: 'create', name: 'Ana' })
+  apply(room, { type: 'bot', token })
+  apply(room, { type: 'ready', token, ready: true })
+  apply(room, { type: 'start', token })
+  const bot = room.players[1].id
+  apply(room, { type: 'next', token })
+  apply(room, { type: 'next', token })
+  apply(room, { type: 'next', token })
+  assert.equal(room.game.turn, bot)
+  const before = room.seq
+  assert.equal(advance(room, room.botAt - 1), false)
+  let now = room.botAt
+  assert.equal(advance(room, now), true)
+  assert.equal(room.game.events.filter((e) => e.seq > before).length, 1)
+  const wait = room.botAt - now
+  assert.ok(wait >= 900 && wait <= 2500)
+  for (let i = 0; i < 200 && room.game.turn === bot; i++) {
+    now = room.botAt
+    const seq = room.seq
+    assert.equal(advance(room, now), true)
+    const rolled = room.game.events.some((e) => e.seq > seq && e.type === 'dice')
+    if (rolled) assert.equal(room.botAt - now, 2500)
+    else assert.ok(room.botAt - now >= 900 && room.botAt - now <= 1400)
+  }
+  assert.equal(room.game.turn, me)
+  room.game.players[bot].cards = [{ territory: null, kind: 'x' }]
+  const seen = view(room, me).game
+  assert.equal(seen.players[bot].cardCount, 1)
+  for (const key of ['cards', 'goal', 'progress', 'mission']) assert.equal(seen.players[bot][key], undefined)
+  assert.ok(seen.players[me].goal && seen.players[me].progress)
+  assert.equal(seen.deck, undefined)
+  assert.equal(seen.discard, undefined)
+  delete room.game.events
+  assert.equal(advance(room), true)
+  assert.equal(room.game, null)
 })

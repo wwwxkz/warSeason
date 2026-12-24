@@ -1,13 +1,13 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { maps } from '../maps.js'
-import { startGame, act, botTurn, timeout } from '../engine.js'
+import { startGame, act, botStep, botTurn, timeout, validTrade } from '../engine.js'
 import { advance, createRoom, view } from '../rooms.js'
 
-function match(map = 'world', n = 3, teams = false) {
+function match(map = 'world', n = 3, teams = false, mode = 'mission') {
   const room = createRoom('TEST12')
   room.map = map
-  room.settings = { teams, events: false, seconds: 60 }
+  room.settings = { teams, events: false, seconds: 60, mode }
   room.players = Array.from({ length: n }, (_, i) => ({
     name: 'Jogador ' + i,
     id: String(i),
@@ -17,16 +17,33 @@ function match(map = 'world', n = 3, teams = false) {
   startGame(room)
   return room
 }
-function own(g, id) {
-  return Object.keys(g.territories).find((c) => g.territories[c].owner === id)
+const own = (g, id) => Object.keys(g.territories).find((c) => g.territories[c].owner === id)
+const issue = (room, type, params = {}, id = room.game.turn) => act(room, id, { type, ...params })
+function set(g, code, owner, i = 0, t = 0, gun = 0, hurt = false) {
+  g.territories[code] = { owner, i, t, g: gun, troops: i + t + gun, hurt }
 }
-function issue(room, type, params = {}, id = room.game.turn) {
-  act(room, id, { type, ...params })
+// Deterministic dice: each number is the face of the next die.
+function faces(t, ...values) {
+  // Mocking twice without restoring would leave the first fake in place.
+  t.mock.restoreAll()
+  const queue = values.map((v) => (v - 1) / 6 + 0.01)
+  t.mock.method(Math, 'random', () => queue.shift() ?? 0.01)
 }
-function place(room) {
-  const g = room.game
-  issue(room, 'place', { to: own(g, g.turn), count: g.players[g.turn].reserve })
+const events = (g, type) => g.events.filter((e) => e.type === type)
+function toAttack(room) {
+  issue(room, 'next')
 }
+function invariant(g) {
+  for (const t of Object.values(g.territories)) {
+    assert.equal(t.troops, t.i + t.t + t.g)
+    assert.ok(t.troops >= 1)
+    assert.ok([t.i, t.t, t.g].every((n) => Number.isInteger(n) && n >= 0))
+    assert.ok(!t.hurt || t.t > 0)
+  }
+  g.events.reduce((last, e) => (assert.ok(e.seq > last), e.seq), 0)
+  assert.ok(g.events.length <= 80)
+}
+
 test('Mapas conexos, sem fronteiras duplicadas, reflexivas ou unidirecionais', () => {
   for (const [key, map] of Object.entries(maps)) {
     const keys = Object.keys(map.territories)
@@ -44,60 +61,250 @@ test('Mapas conexos, sem fronteiras duplicadas, reflexivas ou unidirecionais', (
     assert.equal(seen.size, keys.length)
   }
 })
-test('Reserva mantida quando o relógio expira, ações inválidas e fora de turno rejeitadas', () => {
+test('Continentes cobrem cada território exatamente uma vez', () => {
+  for (const map of Object.values(maps)) {
+    const list = Object.values(map.continents)
+    for (const c of list) assert.ok(c.name && c.bonus > 0 && c.territories.length)
+    assert.deepEqual(list.flatMap((c) => c.territories).sort(), Object.keys(map.territories).sort())
+  }
+})
+test('Distribuição inicial, bônus de continente e baralho', () => {
+  const r = match('americas', 2),
+    g = r.game
+  for (const t of Object.values(g.territories)) assert.deepEqual([t.i, t.t, t.g, t.troops], [3, 0, 0, 3])
+  assert.equal(g.deck.length, 15)
+  assert.equal(g.deck.filter((c) => c.kind === 'x' && c.territory === null).length, 2)
+  for (const code of Object.keys(g.territories)) g.territories[code].owner = '0'
+  for (const code of maps.americas.continents.southAmerica.territories) g.territories[code].owner = '1'
+  timeout(r)
+  assert.equal(g.turn, '1')
+  assert.equal(g.players[1].reserve, 3 + 2)
+})
+test('Compra de unidades por pontos, desfazer e passar guardando reserva', () => {
   const r = match('world', 2),
     g = r.game,
     to = own(g, '0')
+  g.players[0].reserve = 10
+  for (const count of [-1, 0, 1.2, Infinity, null, '1', 11])
+    assert.throws(() => issue(r, 'place', { to, unit: 'i', count }))
+  assert.throws(() => issue(r, 'place', { to, unit: 'x', count: 1 }))
+  assert.throws(() => issue(r, 'place', { to, unit: 't', count: 4 }))
+  assert.throws(() => issue(r, 'place', { to: 'constructor', unit: 'i', count: 1 }))
+  assert.throws(() => issue(r, 'place', { to, unit: 'i', count: 1 }, '1'))
+  assert.throws(() => issue(r, 'undo'))
+  issue(r, 'place', { to, unit: 't', count: 2 })
+  issue(r, 'place', { to, unit: 'g', count: 1 })
+  assert.deepEqual([g.players[0].reserve, g.territories[to].t, g.territories[to].g], [2, 2, 1])
+  issue(r, 'undo')
+  issue(r, 'undo')
+  assert.deepEqual([g.players[0].reserve, g.territories[to].troops], [10, 3])
+  assert.equal(events(g, 'place').length, 2)
+  issue(r, 'place', { to, unit: 'i', count: 1 })
+  issue(r, 'next')
+  assert.equal(g.phase, 'attack')
+  assert.equal(g.players[0].reserve, 9)
+  assert.throws(() => issue(r, 'undo'))
+  invariant(g)
+})
+test('Relógio preserva a reserva', () => {
+  const r = match('world', 2),
+    g = r.game
   const earned = g.players[0].reserve
-  for (const count of [-1, 0, 1.2, Infinity, null, '1', earned + 1])
-    assert.throws(() => issue(r, 'place', { to, count }))
-  assert.throws(() => issue(r, 'place', { to, count: 1 }, '1'))
-  assert.throws(() => issue(r, 'place', { to: 'constructor', count: 1 }))
-  assert.throws(() => issue(r, 'next'))
-  issue(r, 'place', { to, count: 1 })
   assert.equal(advance(r, g.deadline - 1), false)
   assert.equal(advance(r, g.deadline), true)
   assert.equal(g.turn, '1')
   timeout(r)
-  assert.equal(g.players[0].reserve, earned * 2 - 1)
+  assert.equal(g.players[0].reserve, earned * 2)
   assert.equal(g.round, 2)
+})
+test('Dados: empate defende, tanque soma 1, soldado cai primeiro e tanque aguenta 2 golpes', (t) => {
+  const r = match(),
+    g = r.game
+  toAttack(r)
+  set(g, 'BR', '0', 3, 1)
+  set(g, 'PE', '1', 1, 1)
+  // Attacker: tank and two soldiers (one soldier stays). Defender: tank and soldier.
+  faces(t, 4, 4, 1, 5, 4)
+  issue(r, 'attack', { from: 'BR', to: 'PE' })
+  const [e] = events(g, 'dice')
+  assert.deepEqual(e.a[0], { k: 't', d: 4, v: 5 })
+  assert.deepEqual(e.d.map((d) => [d.k, d.v]), [['t', 5], ['i', 4]])
+  // 5 against 5 is a tie for the defender, 4 against 4 too.
+  assert.deepEqual(e.lostA, ['i', 'i'])
+  assert.deepEqual(e.lostD, [])
+  assert.equal(e.defender, '1')
+  faces(t, 6, 6, 6, 1)
+  issue(r, 'attack', { from: 'BR', to: 'PE' })
+  invariant(g)
+})
+test('Ataque sempre deixa a unidade mais fraca na origem', (t) => {
+  const r = match(),
+    g = r.game
+  toAttack(r)
+  set(g, 'BR', '0', 0, 1, 1)
+  set(g, 'PE', '1', 0, 1)
+  faces(t, 1, 1, 1, 1, 6, 1)
+  issue(r, 'attack', { from: 'BR', to: 'PE' })
+  const [e] = events(g, 'dice')
+  assert.deepEqual(e.a.map((d) => d.k), ['t'])
+  assert.deepEqual(e.lostA, ['g'])
+  assert.throws(() => issue(r, 'attack', { from: 'BR', to: 'PE' }))
+  assert.equal(g.territories.BR.troops, 1)
+})
+test('Barragem: 3 tiros por canhão, uma vez por origem no turno, tanque danificado', (t) => {
+  const r = match(),
+    g = r.game
+  toAttack(r)
+  set(g, 'BR', '0', 5, 0, 1)
+  set(g, 'PE', '1', 1, 2)
+  faces(t, 5, 6, 1)
+  issue(r, 'attack', { from: 'BR', to: 'PE' })
+  const shots = events(g, 'barrage')
+  assert.deepEqual(shots.map((e) => [e.roll, e.hit, e.lost, e.damaged]), [
+    [5, true, 'i', false],
+    [6, true, null, true],
+    [1, false, null, false],
+  ])
+  assert.equal(g.territories.PE.hurt, true)
+  issue(r, 'attack', { from: 'BR', to: 'PE' })
+  assert.equal(events(g, 'barrage').length, 3)
+  invariant(g)
 })
 test('Conquista, transferência, remanejamento e carta ao fim do turno', (t) => {
   const r = match(),
     g = r.game
-  place(r)
-  const [from, to] = ['BR', 'PE']
-  g.territories.BR = { owner: '0', troops: 7 }
-  g.territories.PE = { owner: '1', troops: 1 }
-  assert.throws(() => issue(r, 'attack', { from, to: 'JP' }))
-  const rolls = [0.99, 0.99, 0.99, 0.01]
-  t.mock.method(Math, 'random', () => rolls.shift() ?? 0.01)
-  issue(r, 'attack', { from, to, all: true })
+  toAttack(r)
+  set(g, 'BR', '0', 5, 2, 0, true)
+  set(g, 'PE', '1', 1)
+  assert.throws(() => issue(r, 'attack', { from: 'BR', to: 'JP' }))
+  faces(t, 6, 6, 6, 1)
+  issue(r, 'attack', { from: 'BR', to: 'PE', all: true })
   assert.equal(g.territories.PE.owner, '0')
-  assert.equal(g.pending.max, 5)
+  assert.deepEqual(events(g, 'conquer')[0].units, { i: 0, t: 1, g: 0 })
+  assert.deepEqual(g.pending.max, { i: 5, t: 1, g: 0 })
   assert.throws(() => issue(r, 'next'))
-  assert.throws(() => issue(r, 'transfer', { count: 6 }))
-  issue(r, 'transfer', { count: 5 })
+  assert.throws(() => issue(r, 'transfer', { units: { i: 5, t: 1, g: 0 } }))
+  assert.throws(() => issue(r, 'transfer', { units: { i: -1, t: 0, g: 0 } }))
+  assert.throws(() => issue(r, 'transfer', { units: { i: 0, t: 2, g: 0 } }))
+  issue(r, 'transfer', { units: { i: 4, t: 1, g: 0 } })
   assert.equal(g.territories.BR.troops, 1)
-  assert.throws(() => issue(r, 'attack', { from, to: 'AG' }))
+  assert.equal(g.territories.PE.hurt, true)
+  assert.equal(events(g, 'transfer').length, 1)
   issue(r, 'next')
-  assert.throws(() => issue(r, 'move', { from: to, to: from, count: 6 }))
-  issue(r, 'move', { from: to, to: from, count: 5 })
-  assert.equal(g.territories.PE.troops, 1)
+  assert.throws(() => issue(r, 'move', { from: 'PE', to: 'BR', units: { i: 4, t: 2, g: 0 } }))
+  assert.throws(() => issue(r, 'move', { from: 'PE', to: 'BR', units: { i: 0, t: 0, g: 0 } }))
+  issue(r, 'move', { from: 'PE', to: 'BR', units: { i: 4, t: 1, g: 0 } })
   assert.equal(g.turn, '1')
   assert.equal(g.players[0].cards.length, 1)
+  assert.equal(events(g, 'card').length, 1)
+  assert.equal(events(g, 'move').length, 1)
+  invariant(g)
+})
+test('Somente tanques avançam 2 territórios, por território próprio', () => {
+  const r = match(),
+    g = r.game
+  toAttack(r)
+  issue(r, 'next')
+  for (const code of Object.keys(g.territories)) set(g, code, '1', 1)
+  // AR - BR - AG, with no direct AR - AG border.
+  set(g, 'AR', '0', 2, 2)
+  set(g, 'BR', '1', 1)
+  set(g, 'AG', '0', 1)
+  const units = { i: 0, t: 2, g: 0 }
+  assert.throws(() => issue(r, 'move', { from: 'AR', to: 'AG', units }))
+  g.territories.BR.owner = '0'
+  assert.throws(() => issue(r, 'move', { from: 'AR', to: 'AG', units: { i: 1, t: 1, g: 0 } }))
+  issue(r, 'move', { from: 'AR', to: 'AG', units })
+  assert.equal(g.territories.AG.t, 2)
+})
+test('Trocas: regras, valor progressivo, bônus de território e troca obrigatória', () => {
+  const card = (kind, territory = null) => ({ kind, territory })
+  assert.ok(validTrade([card('i'), card('i'), card('i')]))
+  assert.ok(validTrade([card('i'), card('t'), card('g')]))
+  assert.ok(validTrade([card('i'), card('i'), card('x')]))
+  assert.ok(validTrade([card('i'), card('t'), card('x')]))
+  assert.ok(!validTrade([card('i'), card('i'), card('t')]))
+  const r = match('americas', 2),
+    g = r.game,
+    to = own(g, '0')
+  const stats = g.players[0]
+  const values = []
+  for (let n = 0; n < 9; n++) {
+    stats.cards = [card('i', to), card('t', to), card('g')]
+    const reserve = stats.reserve
+    const soldiers = g.territories[to].i
+    issue(r, 'trade', { cards: [0, 1, 2] })
+    values.push(stats.reserve - reserve)
+    assert.equal(g.territories[to].i, soldiers + 2)
+  }
+  assert.deepEqual(values, [4, 6, 8, 10, 12, 15, 20, 25, 30])
+  assert.equal(g.tradeValue, 35)
+  stats.cards = [card('i'), card('i'), card('i'), card('t'), card('t')]
+  for (const cards of [[0, 0, 1], [0, 1, 9], [0, 1, 3], 'x']) assert.throws(() => issue(r, 'trade', { cards }))
+  assert.throws(() => issue(r, 'next'))
+  issue(r, 'place', { to, unit: 'i', count: stats.reserve })
+  assert.equal(g.phase, 'reinforce')
+  issue(r, 'trade', { cards: [0, 1, 2] })
+  assert.equal(events(g, 'trade').at(-1).territory, null)
+  issue(r, 'next')
+  assert.equal(g.phase, 'attack')
+})
+test('Descarte volta ao baralho e eliminação entrega as cartas', (t) => {
+  const r = match('americas', 3),
+    g = r.game
+  g.discard = g.deck.splice(0)
+  g.conquered = true
+  timeout(r)
+  assert.equal(g.players[0].cards.length, 1)
+  assert.equal(g.discard.length, 0)
+  for (const code of Object.keys(g.territories)) set(g, code, '1', 3)
+  set(g, 'PE', '0', 1)
+  g.players[0].cards = [{ kind: 'i', territory: null }]
+  g.players[1].cards = []
+  toAttack(r)
+  faces(t, 6, 6, 1)
+  issue(r, 'attack', { from: 'BR', to: 'PE' })
+  assert.equal(g.players[1].cards.length, 1)
+  assert.deepEqual(events(g, 'eliminated')[0].player, '0')
+})
+test('Missões: tipos variados, progresso e queda para territórios se outro eliminar o alvo', () => {
+  const seen = new Set()
+  for (let i = 0; i < 100; i++) {
+    const g = match('world', 4).game
+    for (const p of Object.values(g.players)) {
+      seen.add(p.mission.type)
+      assert.ok(p.goal.endsWith('.') && p.progress.have < p.progress.need)
+    }
+    assert.deepEqual(g.contenders, [])
+  }
+  assert.deepEqual([...seen].sort(), ['continents', 'eliminate', 'fortified', 'hold'])
+  const r = match('world', 3),
+    g = r.game
+  g.players[0].mission = { type: 'eliminate', target: '2', need: 14, fallback: 24 }
+  g.players[1].eliminatedBy = null
+  g.players[2].eliminatedBy = '1'
+  for (const t of Object.values(g.territories)) if (t.owner === '2') t.owner = '1'
+  timeout(r)
+  assert.equal(g.players[0].mission.type, 'hold')
+  assert.equal(g.players[0].progress.need, 24)
+  assert.ok(g.players[0].goal.includes('24'))
+  g.players[1].mission = { type: 'continents', keys: ['europe', 'africa'] }
+  for (const key of ['europe', 'africa'])
+    for (const code of maps.world.continents[key].territories) g.territories[code].owner = '1'
+  timeout(r)
+  assert.deepEqual(g.players[1].progress, { have: 13, need: 13 })
+  assert.ok(g.contenders.includes('1'))
 })
 test('Missões compartilhadas, acordos temporários, privacidade e proteção de aliados', () => {
   const r = match('classic', 4, true),
     g = r.game
   assert.equal(g.players[0].goal, g.players[2].goal)
-  assert.equal(view(r, '0').game.players[1].goal, undefined)
-  assert.equal(view(r, '0').game.players[1].minimum, undefined)
-  assert.equal(view(r, '0').game.players[1].cards, undefined)
+  for (const key of ['goal', 'progress', 'cards', 'mission'])
+    assert.equal(view(r, '0').game.players[1][key], undefined)
   issue(r, 'offer', { to: '1', rounds: 2 })
   assert.throws(() => issue(r, 'offer', { to: '1', rounds: 1 }))
   issue(r, 'reply', { from: '0', accept: true }, '1')
-  place(r)
+  toAttack(r)
   g.territories.BR.owner = '0'
   g.territories.AR.owner = '1'
   g.territories.PE.owner = '2'
@@ -110,8 +317,8 @@ test('Missões compartilhadas, acordos temporários, privacidade e proteção de
 test('Vitória somente depois do último turno e da reavaliação das missões', () => {
   const r = match('world', 2),
     g = r.game
-  g.players[0].needed = 21
-  g.players[0].minimum = 1
+  g.players[0].mission = { type: 'hold', need: 21 }
+  g.players[1].mission = { type: 'hold', need: 42 }
   timeout(r)
   assert.deepEqual(g.contenders, ['0'])
   assert.deepEqual(g.winners, [])
@@ -124,46 +331,60 @@ test('Vitória somente depois do último turno e da reavaliação das missões',
   timeout(r)
   assert.equal(g.phase, 'finished')
   assert.deepEqual(g.winners, ['0'])
+  assert.deepEqual(events(g, 'victory')[0].players, ['0'])
 })
-test('Trocas, eventos e cartas não duplicadas', (t) => {
+test('Eventos mundiais respeitam os tipos de unidade', (t) => {
   const r = match('americas', 2),
     g = r.game
   r.settings.events = true
-  const reserve = g.players[0].reserve
-  g.players[0].cards = ['Infantaria', 'Artilharia', 'Cavalaria']
-  issue(r, 'trade')
-  assert.equal(g.players[0].reserve, reserve + 5)
-  assert.throws(() => issue(r, 'trade'))
-  t.mock.method(Math, 'random', () => 0.01)
-  timeout(r)
-  timeout(r)
-  assert.ok(g.event)
+  const seen = new Set()
+  for (let i = 0; i < 200 && seen.size < 4; i++) {
+    for (const code of Object.keys(g.territories)) set(g, code, g.territories[code].owner, 0, 4)
+    g.players[0].mission = g.players[1].mission = { type: 'hold', need: 99 }
+    timeout(r)
+    timeout(r)
+    for (const e of events(g, 'world')) seen.add(e.kind)
+    invariant(g)
+  }
+  assert.deepEqual([...seen].sort(), ['aid', 'pandemic', 'war', 'wave'])
 })
-test('Simulação com bots, equipes e todos os mapas mantém guarnições e avança até a vitória', () => {
+test('Passo de bot faz uma única ação e usa todos os tipos de unidade', () => {
+  const r = match('world', 2),
+    g = r.game
+  g.players[0].reserve = 30
+  const used = new Set()
+  for (let i = 0; i < 20 && g.phase === 'reinforce'; i++) {
+    const before = g.events.length
+    botStep(r)
+    assert.equal(g.events.length, before + 1)
+    used.add(g.events.at(-1).unit)
+  }
+  assert.deepEqual([...used].sort(), ['g', 'i', 't'])
+})
+test('Simulação com bots, equipes e todos os mapas mantém guarnições e chega à vitória', () => {
   for (const map of Object.keys(maps))
-    for (let n = 2; n <= 6; n++) {
-      const r = match(map, n, n > 3),
-        g = r.game
-      r.settings.events = true
-      for (let i = 0; i < 500 && !g.winners.length; i++) {
-        botTurn(r)
-        for (const t of Object.values(g.territories)) assert.ok(t.troops >= 1 && Number.isInteger(t.troops))
+    for (const mode of ['mission', 'world', 'quick'])
+      for (let n = 2; n <= 6; n++) {
+        const r = match(map, n, n > 3, mode),
+          g = r.game
+        r.settings.events = true
+        for (let i = 0; i < 3000 && !g.winners.length; i++) {
+          botTurn(r)
+          invariant(g)
+        }
+        assert.ok(g.winners.length, map + ' ' + mode + ' ' + n + ' rodada ' + g.round)
+        assert.equal(g.phase, 'finished')
       }
-      assert.ok(g.winners.length, map + ' ' + n)
-      assert.equal(g.phase, 'finished')
-    }
 })
 test('Objetivos rápido e domínio total usam o tamanho do mapa e contam a equipe inteira', () => {
   for (const mode of ['world', 'quick']) {
-    const r = match('americas', 5, true)
-    r.settings.mode = mode
-    startGame(r)
+    const r = match('americas', 5, true, mode)
     const g = r.game
     for (const p of r.players) {
       const initial = Object.values(g.territories).filter(
         (t) => r.players[Number(t.owner)].team === p.team,
       ).length
-      assert.equal(g.players[p.id].needed, mode === 'world' ? 13 : initial + 3)
+      assert.equal(g.players[p.id].progress.need, mode === 'world' ? 13 : initial + 3)
     }
     for (const t of Object.values(g.territories)) t.owner = '0'
     timeout(r)

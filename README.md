@@ -12,26 +12,29 @@ You can have more information about the game by opening your browser's dev conso
 
 ### How to play
 
-Get your pointer over a country and you will get a popup window telling you the country owner and the troops in it, you can also see the color of this player and just  by looking in the map know which countries this player has. 
+The interface is in Portuguese. Each turn has three steps: reinforce, attack and regroup.
 
-To atack you have to click in a country of your ownership, and then click in a country that changed color (usually black)
+**Reinforce.** You receive points: one per three territories you hold (at least 3), plus a bonus for each whole continent. Buy units with them:
 
-When you atack there is a Random Number Generator from 0 to 3 that will decides how much troops you will lose, and your enemy will lose in its territory
+| Unit | Cost | Hits to destroy | Special |
+|---|---|---|---|
+| Soldier | 1 | 1 | |
+| Artillery | 2 | 1 | 3 shots before the dice, each hits on 5 or 6 |
+| Tank | 3 | 2 | +1 on its die when attacking, can regroup 2 territories |
+
+Every territory starts with 3 soldiers. You can undo placements, and you can end the step early to keep the unspent points.
+
+**Attack.** Attack a neighboring territory, one roll at a time or until it ends. Each side rolls up to 3 dice (picked tank, soldier, artillery) and ties go to the defender. Losses are soldiers first, then artillery, tanks last. Your weakest unit always stays behind. Artillery fires the first time each turn its territory attacks. After a conquest one unit moves in and you choose how many more follow.
+
+**Regroup.** One move per turn, which ends the turn. Units go to a neighboring territory of yours; tanks alone may go 2 territories, through your own land.
+
+**Cards.** A turn with at least one conquest gives one card (soldier, tank, artillery or joker). Trade three equal or three different ones (jokers are wild). The value grows for everybody: 4, 6, 8, 10, 12, 15, then +5. If you own the territory on a traded card it gets 2 soldiers. With 5 or more cards you must trade. Eliminating a player gives you their cards.
+
+**Winning.** In mission mode each player (or team) has a secret objective: conquer two continents, hold a number of territories, hold territories with at least 2 units, or eliminate an opponent. The other modes are quick (3 more territories) and world domination. Victory is only confirmed at the end of a round.
 
 ### Create your own map
 
-Get an png or pdf image, and put in Inkscape, 
-- Go to path and Trace bitmap
-- Path and simplify if you want to
-- Save as .svg
-
-Go to https://svgedit.netlify.app/editor/index.html
-- Open your .svg file
-- Go to the svg icon in the upper right corner
-- Copy your svg path and puts in https://ruibarreira.github.io/jvectormap-svg-converter/
-- Change your countries names and ids
-- Save and load to a .js file
-- Calls the .js file with jVectorMap 
+Add the territories and borders in `maps.js`, list its continents (every territory in exactly one) and add the matching polygons to `mapshapes.js`.
 
 # About
 ### What
@@ -77,7 +80,7 @@ MEXT comes from Monbukagakusho, a Japanese scholarships that brought everyone to
 - Frontend
   - CSS
   - Javascript
-  - <a href="https://jvectormap.com/">jVectorMap</a>
+  - <a href="https://threejs.org/">three.js</a>
     
 - Backend 
   - Javascript
@@ -86,36 +89,32 @@ MEXT comes from Monbukagakusho, a Japanese scholarships that brought everyone to
 
 ### Dev Progress
 
-- [X] Restrict atack to border countries
-- [X] RNG for country owner
-- [X] Goals
-- [X] Random color for players
-- [X] Country colors
-- [X] Goals logic
-- [X] Game class
-- [X] Map class instead of countries list
-- [X] Go back to default color scheme after clicking in country again
-- [X] Replace console.logs to interface parallels
-- [X] Atack to interface
-- [X] Add troops to interface
-- [X] Add reassing to interface
-- [X] Replace 'you can not atack with just one troop' by a custom popup
-- [X] Troops by round
-- [X] Fix fromCountry troops when reassing
-- [X] Set custom player colors
-- [ ] Popup after conquered to reassign
-- [ ] Move buildMaps to another file
-- [ ] Server / Client
-- [ ] Add players by IP
-- [ ] Verify if everyone is ready before starting a new game
-- [ ] Turn steps
-- [ ] Player and total troops to interface
-- [ ] Events
-- [ ] Cards
-- [ ] Turn time
-- [ ] Use player color instead of both player and country
-- [ ] Atack as long as you can
-- [ ] Auto round end
-- [ ] FromCountry gets below 0
-- [ ] Vote for next map
-- [ ] Bots
+Game rules (`engine.js`, `rooms.js`, `maps.js`, covered by `node --test`)
+
+- [X] Restrict attack to border countries
+- [X] Random territory deal and player colors
+- [X] Missions and quick / world modes, victory at the end of the round
+- [X] Soldiers, tanks and artillery
+- [X] Continent bonuses
+- [X] Cards with progressive trades
+- [X] Attack as long as you can
+- [X] Auto round end and turn time limit
+- [X] FromCountry never goes below 1
+- [X] World events
+- [X] Teams and alliances
+- [X] Bots that play step by step
+- [X] Server / client rooms with invite code, ready check, chat and rematch
+- [X] Vote for the next map
+
+Interface
+
+- [X] Popup after a conquest to reassign units
+- [X] Player and total troops
+- [X] Turn steps
+- [X] Cards
+- [X] 3D tabletop board (three.js), animated battles and sound effects
+- [X] Solo mode against bots, running in the browser
+
+Not planned yet
+
+- [ ] Add players by IP (rooms are joined by invite code instead)

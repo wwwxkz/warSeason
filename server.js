@@ -141,7 +141,7 @@ const server = createServer(async (req, res) => {
   res.setHeader('X-Content-Type-Options', 'nosniff')
   res.setHeader(
     'Content-Security-Policy',
-    "default-src 'self'; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
+    "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'",
   )
   try {
     const path = req.url.split('?')[0]
@@ -173,7 +173,7 @@ const server = createServer(async (req, res) => {
     const file = path === '/' ? 'index.html' : path.slice(1)
     if (
       req.method === 'GET' &&
-      (['index.html', 'style.css', 'script.js', 'maps.js'].includes(file) ||
+      (['index.html', 'style.css', 'script.js', 'maps.js', 'mapshapes.js', 'board.js', 'audio.js', 'engine.js', 'rooms.js'].includes(file) ||
         (/^assets\/[a-zA-Z0-9_./-]+$/.test(file) && !file.includes('..'))) &&
       mime[extname(file)]
     ) {
