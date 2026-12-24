@@ -418,7 +418,8 @@ function roll(pool, bonus) {
 function barrage(room, from, to) {
   const g = room.game
   const target = g.territories[to]
-  const shots = g.territories[from].g * 3
+  // At most 3 guns fire, so stacking artillery cannot clear a territory on its own.
+  const shots = Math.min(3, g.territories[from].g) * 3
   let hits = 0
   for (let n = 0; n < shots && target.troops; n++) {
     const value = die()

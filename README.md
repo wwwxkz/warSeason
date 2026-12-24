@@ -19,7 +19,7 @@ The interface is in Portuguese. Each turn has three steps: reinforce, attack and
 | Unit | Cost | Hits to destroy | Special |
 |---|---|---|---|
 | Soldier | 1 | 1 | |
-| Artillery | 2 | 1 | 3 shots before the dice, each hits on 5 or 6 |
+| Artillery | 2 | 1 | 3 shots before the dice, each hits on 5 or 6 (at most 3 guns fire) |
 | Tank | 3 | 2 | +1 on its die when attacking, can regroup 2 territories |
 
 Every territory starts with 3 soldiers. You can undo placements, and you can end the step early to keep the unspent points.

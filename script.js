@@ -1,4 +1,5 @@
 import { maps } from './maps.js'
+import { findTrade, validTrade } from './engine.js'
 import { shapes } from './mapshapes.js'
 import * as local from './rooms.js'
 import { sfx, setMuted, isMuted, unlock, music } from './audio.js'
@@ -15,7 +16,7 @@ const chip = (p) => `<i class="chip" style="--pc:${esc(p.color)}"></i>`
 const UNITS = {
   i: { name: 'Soldado', many: 'Soldados', cost: 1, role: 'Segura território', stats: [1, 3], rows: [['Vida', '1 golpe'], ['Movimento', '1 território'], ['Dado', 'normal']] },
   t: { name: 'Tanque', many: 'Tanques', cost: 3, role: 'Rompe a linha', stats: [3, 2], rows: [['Vida', '2 golpes'], ['Movimento', '2 territórios'], ['Dado', '+1 ao atacar']] },
-  g: { name: 'Artilharia', many: 'Artilharias', cost: 2, role: 'Ataca de longe', stats: [2, 1], rows: [['Vida', '1 golpe'], ['Movimento', '1 território'], ['Dado', '3 tiros, acerta 5 ou 6']] },
+  g: { name: 'Artilharia', many: 'Artilharias', cost: 2, role: 'Ataca de longe', stats: [2, 1], rows: [['Vida', '1 golpe'], ['Movimento', '1 território'], ['Dado', '3 tiros, acerta 5 ou 6'], ['Limite', '3 peças disparam']] },
 }
 const KINDS = ['i', 't', 'g']
 const unitName = (k, n) => (n === 1 ? UNITS[k].name : UNITS[k].many)
@@ -26,7 +27,7 @@ let room, me, token, clockDiff = 0, busy = false, solo = false
 let board, boardKey, demoTimer, pictures = {}
 let source, destination, selectionKey, qty = { i: 0, t: 0, g: 0 }, cardPick = []
 let queue = [], playing = false, lastSeq = 0, skip = false, fast = localStorage.fast === 'on', ambient = false
-let panelName, toastTimer, lastTick
+let panelName, toastTimer, lastTick, diplomacy
 
 const player = (id) => room.players.find((p) => p.id === id)
 const nick = (id) => esc(player(id)?.name)
@@ -174,7 +175,7 @@ function mountBoard(kind) {
   if (!window.WS || !window.THREE) return
   try {
     if (kind.startsWith('game')) {
-      board = window.WS.board(stage, { key: room.map, shapes: shapes[room.map], players: playerColors(), state: boardState(), onPick: choose, onHover: hover, sfx })
+      board = window.WS.board(stage, { key: room.map, shapes: shapes[room.map], players: playerColors(), state: boardState(), onDice: showDice, onPick: choose, onHover: hover, sfx })
       board.setSpeed(fast ? 2.4 : 1)
     } else demoBoard(kind.split(':')[1] || 'world')
   } catch (error) {
@@ -240,7 +241,7 @@ function announce(event) {
     toast(`${player(event.player)?.name} trocou cartas por ${event.value} reforços`)
   } else if (type === 'card' && event.player === me) {
     sfx('card')
-    toast('Você ganhou uma carta')
+    showCard()
   } else if (type === 'eliminated') {
     sfx('eliminated')
     toast(`${player(event.player)?.name} foi eliminado`)
@@ -255,9 +256,36 @@ function showAlert(text) {
   hud.append(el)
   setTimeout(() => el.remove(), 3600)
 }
+let diceTimer, shells = { hits: 0, shots: 0 }
 function showDice(event) {
-  const text = (list) => list.map((d) => d.v).join(' ')
-  toast(`Dados: ${text(event.a)} contra ${text(event.d)}`)
+  hud.querySelector('.dicebox')?.remove()
+  const die = (d, owner) => (d ? `<i class="die" style="--pc:${esc(player(owner)?.color)}">${d.d}${d.v > d.d ? '<small>+1</small>' : ''}</i>` : '<i></i>')
+  const rows = Array.from({ length: Math.max(event.a.length, event.d.length) }, (_, i) => {
+    const a = event.a[i], d = event.d[i]
+    const won = a && d ? (a.v > d.v ? 'attack' : 'defend') : ''
+    return `<div class="duel ${won}">${die(a, event.player)}<span>${won === 'attack' ? '▶ ataque' : won ? 'defesa ◀' : 'sem par'}</span>${die(d, event.defender)}</div>`
+  }).join('')
+  const lost = (list) => (list.length ? list.map((k) => '−1 ' + UNITS[k].name.toLowerCase()).join(', ') : 'sem baixas')
+  const el = document.createElement('div')
+  el.className = 'card dicebox'
+  el.setAttribute('role', 'status')
+  el.innerHTML = `<div class="duel head"><b>${esc(landName(event.from))}</b><span></span><b>${esc(landName(event.to))}</b></div>${rows}
+    <div class="duel losses"><span>${lost(event.lostA)}</span><span></span><span>${lost(event.lostD)}</span></div>
+    ${shells.shots ? `<p>Artilharia antes dos dados: ${shells.hits} de ${shells.shots} tiros acertaram</p>` : ''}`
+  shells = { hits: 0, shots: 0 }
+  $('#toast').hidden = true
+  hud.append(el)
+  clearTimeout(diceTimer)
+  diceTimer = setTimeout(() => el.remove(), 6000)
+}
+function showCard() {
+  const hand = G().players[me].cards
+  if (!hand.length) return
+  const el = document.createElement('div')
+  el.className = 'newcard'
+  el.innerHTML = `<b>Carta nova!</b><div class="playcard" style="--head:${HEAD[hand.at(-1).kind]}">${cardFace(hand.at(-1), unitPictures(player(me).color))}</div>`
+  hud.append(el)
+  setTimeout(() => el.remove(), 3200)
 }
 async function playQueue() {
   if (playing) return
@@ -266,10 +294,18 @@ async function playQueue() {
   while (queue.length && board && boardKey.startsWith('game')) {
     const event = queue.shift()
     announce(event)
-    if (skip || document.hidden || queue.length > 14) continue
+    if (event.type === 'barrage') {
+      shells.shots++
+      if (event.hit) shells.hits++
+    }
+    // Uma fila longa acelera; só é cortada se ficar grande demais para acompanhar.
+    if (skip || document.hidden || queue.length > 40) {
+      if (event.type === 'dice') showDice(event)
+      continue
+    }
+    board.setSpeed(queue.length > 14 ? 4 : fast ? 2.4 : 1)
     try {
       await board.play(event)
-      if (event.type === 'dice') showDice(event)
     } catch (error) {
       console.error(error)
     }
@@ -463,7 +499,7 @@ function renderDock() {
     const canUnit = (k) => button('place', `${UNITS[k].name} · ${UNITS[k].cost}`, k === 'i' ? 'go' : '', `data-kind="${k}" ${off(!source || stats.reserve < UNITS[k].cost)}`)
     html = `<span class="headline">${source ? esc(landName(source)) : 'Toque num território seu'}<br><span class="red">${stats.reserve} pontos de reforço</span></span>
       ${KINDS.map(canUnit).join('')}${button('placeAll', 'Tudo em soldados', '', off(!source || !stats.reserve))}<span class="grow"></span>
-      ${button('undo', 'Desfazer')}${button('next', 'Ir para o ataque', 'gold', off(stats.cards.length >= 5))}`
+      ${findTrade(stats.cards) ? button('cards', 'Troca disponível: +' + g.tradeValue, 'gold ready') : ''}${button('undo', 'Desfazer')}${button('next', 'Ir para o ataque', 'gold', off(stats.cards.length >= 5))}`
   } else if (g.phase === 'attack') {
     if (source && destination) {
       const a = { ...land(source) }
@@ -517,8 +553,12 @@ function renderGame() {
   topBar(room.players.map((p) => {
     const list = owned(p.id)
     const troops = list.reduce((n, t) => n + total(t), 0)
-    return `<div class="player ${g.turn === p.id ? 'turn' : ''} ${list.length ? '' : 'out'}">${chip(p)}<b>${p.id === me ? 'Você' : esc(p.name)}</b>${room.settings.teams ? '<small>Eq. ' + p.team + '</small>' : ''}<small>${list.length} terr · ${troops} tropas</small></div>`
+    return `<div class="player ${g.turn === p.id ? 'turn' : ''} ${list.length ? '' : 'out'}">${chip(p)}<b>${p.id === me ? 'Você' : esc(p.name)}</b>${room.settings.teams ? '<small>Eq. ' + p.team + '</small>' : ''}<small>${list.length} terr · ${troops} tropas</small><span class="hand-count" title="Cartas na mão">${g.players[p.id].cardCount} <span>${g.players[p.id].cardCount === 1 ? 'carta' : 'cartas'}</span></span></div>`
   }).join(''))
+  // Proposta recebida ou trégua fechada comigo avisam com som.
+  const pacts = [...g.offers.filter((a) => a.to === me), ...g.alliances.filter((a) => [a.to, a.from].includes(me))].map((a) => a.from + a.to + (a.until || '?'))
+  if (diplomacy && pacts.some((k) => !diplomacy.includes(k))) sfx('alliance')
+  diplomacy = pacts
   updateClock()
   let phases = hud.querySelector('.phases')
   if (!phases) {
@@ -554,7 +594,7 @@ modal.onclose = () => (panelName = panelName === 'victory' ? 'victory' : null)
 function help() {
   open('help', 'Como jogar', `
     <h3>1 · Reforçar</h3><p>Todo turno você recebe pontos (mínimo 3, mais bônus de continente). Soldado custa 1, artilharia 2, tanque 3. Pontos não usados ficam guardados.</p>
-    <h3>2 · Atacar</h3><p>Escolha um território seu e um vizinho inimigo. Cada lado rola até 3 dados; empate é da defesa. O tanque soma +1 ao atacar e aguenta dois golpes. A artilharia bombardeia antes do primeiro dado.</p>
+    <h3>2 · Atacar</h3><p>Escolha um território seu e um vizinho inimigo. Cada lado rola até 3 dados; empate é da defesa. O tanque soma +1 ao atacar e aguenta dois golpes. A artilharia bombardeia antes do primeiro dado (no máximo 3 peças por ataque).</p>
     <h3>3 · Remanejar</h3><p>Uma movimentação por turno. Só tanques andam dois territórios.</p>
     <h3>Cartas</h3><p>Quem conquista um território no turno ganha uma carta. Três iguais ou três diferentes valem reforços cada vez maiores: 4, 6, 8, 10, 12, 15… Com 5 cartas, a troca é obrigatória.</p>
     <h3>Vitória</h3><p>Cumpra sua missão e mantenha até o fim da rodada.</p>
@@ -575,15 +615,32 @@ function landSvg(code) {
   const x = Math.min(...xs), y = Math.min(...ys)
   return `<svg class="land" viewBox="${x - 2} ${y - 2} ${Math.max(...xs) - x + 4} ${Math.max(...ys) - y + 4}" aria-hidden="true"><path d="${parts.map((p) => 'M' + p.join('L') + 'Z').join('')}" fill="#ffd98a" stroke="#1d1b16" stroke-width="1.5" vector-effect="non-scaling-stroke"/></svg>`
 }
+const HEAD = { i: '#c92a1a', t: '#1d5fc4', g: '#17743f', x: '#1d1b16' }
+function cardFace(c, img) {
+  const art = c.kind === 'x' ? '<span class="row">' + KINDS.map((k) => `<img src="${img[k]}" alt="" style="width:36px;height:36px">`).join('') + '</span>' : `<img src="${img[c.kind]}" alt="">`
+  return `<strong>${c.territory ? esc(landName(c.territory)) : 'Coringa'}</strong>${c.territory ? landSvg(c.territory) : '<span></span>'}${art}<span>${c.kind === 'x' ? 'Qualquer peça' : UNITS[c.kind].name}</span>`
+}
+// Prefere o trio que ainda dá +2 soldados num território seu e gasta menos coringas.
+function bestTrade(hand) {
+  let best = null
+  for (let a = 0; a < hand.length; a++)
+    for (let b = a + 1; b < hand.length; b++)
+      for (let c = b + 1; c < hand.length; c++) {
+        const trio = [hand[a], hand[b], hand[c]]
+        if (!validTrade(trio)) continue
+        const score = (trio.some((k) => k.territory && land(k.territory).owner === me) ? 10 : 0) - trio.filter((k) => k.kind === 'x').length
+        if (!best || score > best.score) best = { score, picks: [a, b, c] }
+      }
+  return best?.picks || []
+}
 function cards() {
   const deal = panelName !== 'cards' || !modal.open
   const g = G(), hand = g.players[me].cards, img = unitPictures(player(me).color)
   cardPick = cardPick.filter((i) => i < hand.length)
-  const head = { i: '#c92a1a', t: '#1d5fc4', g: '#17743f', x: '#1d1b16' }
-  const list = hand.map((c, i) => button('pickCard', `<strong>${c.territory ? esc(landName(c.territory)) : 'Coringa'}</strong>${c.territory ? landSvg(c.territory) : '<span></span>'}${c.kind === 'x' ? '<span class="row">' + KINDS.map((k) => `<img src="${img[k]}" alt="" style="width:36px;height:36px">`).join('') + '</span>' : `<img src="${img[c.kind]}" alt="">`}<span>${c.kind === 'x' ? 'Qualquer peça' : UNITS[c.kind].name}</span>`, deal ? 'playcard deal' : 'playcard', `data-n="${i}" aria-pressed="${cardPick.includes(i)}" style="--head:${head[c.kind]};--n:${i}"`)).join('')
+  const list = hand.map((c, i) => button('pickCard', cardFace(c, img), deal ? 'playcard deal' : 'playcard', `data-n="${i}" aria-pressed="${cardPick.includes(i)}" style="--head:${HEAD[c.kind]};--n:${i}"`)).join('')
   const can = mine() && g.phase === 'reinforce' && cardPick.length === 3 && !playing
   open('cards', `Próxima troca vale ${g.tradeValue} reforços`, `<div class="hand">${list || '<p>Nenhuma carta ainda. Conquiste um território para ganhar uma no fim do turno.</p>'}</div>
-    <p>Marque três cartas iguais ou três diferentes. O coringa substitui qualquer uma. Território da carta que já é seu ganha +2 soldados.</p>${button('trade', 'Trocar as 3 marcadas', 'go', off(!can))}`, true)
+    <p>Marque três cartas iguais ou três diferentes. O coringa substitui qualquer uma. Território da carta que já é seu ganha +2 soldados.</p><div class="row wrap">${button('bestCards', 'Marcar o melhor trio', '', off(!findTrade(hand)))}${button('trade', 'Trocar as 3 marcadas', 'go', off(!can))}</div>`, true)
 }
 function alliances() {
   const g = G(), rounds = $('#rounds')?.value || '2'
@@ -708,6 +765,9 @@ document.addEventListener('click', async (e) => {
       cardPick = cardPick.includes(i) ? cardPick.filter((c) => c !== i) : [...cardPick, i].slice(-3)
       return cards()
     }
+    case 'bestCards':
+      cardPick = bestTrade(G().players[me].cards)
+      return cards()
     case 'trade':
       modal.close()
       return act({ type: 'trade', cards: cardPick })

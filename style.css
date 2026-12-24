@@ -28,7 +28,7 @@ input[type=checkbox] { width: 24px; min-height: 24px; accent-color: var(--red) }
 .chip { display: inline-block; width: 18px; height: 18px; flex: none; border-radius: 50%; border: 2px solid var(--ink); background: var(--pc) }
 
 #top { display: flex; align-items: center; gap: 12px; padding: 8px 14px; background: var(--paper); border-bottom: 3px solid var(--ink); z-index: 3 }
-#top .players { display: flex; gap: 6px; flex: 1; justify-content: center; overflow-x: auto; scrollbar-width: none }
+#top .players { display: flex; gap: 6px; flex: 1; justify-content: safe center; overflow-x: auto; scrollbar-width: none }
 .player { flex: none; display: flex; align-items: center; gap: 8px; padding: 3px 10px; border: 3px solid transparent; border-radius: 9px; white-space: nowrap }
 .player.turn { border-color: var(--ink); background: var(--yellow) }
 .player.out { opacity: .4; text-decoration: line-through }
@@ -87,6 +87,21 @@ dialog p { margin: 6px 0; font-weight: 500 }
 .playcard svg.land { width: 96px; height: 70px } .playcard img { height: 62px; max-width: 110px; object-fit: contain }
 .playcard[aria-pressed=true] { outline: 6px solid var(--yellow); translate: 0 -10px }
 @keyframes deal { from { translate: 0 40px; rotate: -8deg; opacity: 0 } }
+@keyframes glow { 50% { box-shadow: 0 0 0 6px var(--yellow) } }
+button.ready { animation: glow 1.2s infinite }
+.hand-count > span { display: none }
+.hand-count::before { content: ''; display: inline-block; width: 8px; height: 11px; margin-right: 4px; border: 2px solid var(--ink); border-radius: 2px; background: var(--yellow) }
+.hand-count { white-space: nowrap; font-size: 13px; padding: 0 6px; border: 2px solid var(--ink); border-radius: 6px; background: var(--paper) }
+#hud .dicebox { left: 50%; bottom: 14px; translate: -50% 0; width: max-content; max-width: calc(100% - 140px); z-index: 2; animation: slam .3s; pointer-events: none }
+.duel { display: grid; grid-template-columns: minmax(70px, 1fr) 90px minmax(70px, 1fr); gap: 10px; align-items: center; justify-items: center; text-align: center; padding: 2px 0 }
+.duel .die { position: relative; display: grid; place-items: center; width: 38px; height: 38px; border: 3px solid var(--ink); border-radius: 9px; background: var(--pc); font: 600 24px Oswald, sans-serif; font-style: normal }
+.die small { position: absolute; right: -16px; top: -8px; font-size: 13px; background: var(--yellow); border: 2px solid var(--ink); border-radius: 6px; padding: 0 3px }
+.duel.attack .die:last-child, .duel.defend .die:first-child { opacity: .35 }
+.duel > span { font-size: 14px }
+.duel.losses { font-size: 14px; color: var(--red) }
+.dicebox p { font-size: 14px; text-align: center }
+#hud .newcard { left: 50%; top: 50%; translate: -50% -50%; z-index: 3; display: flex; flex-direction: column; align-items: center; gap: 8px; font: 600 28px Oswald, sans-serif; color: #fff; text-shadow: 0 3px 0 var(--ink); pointer-events: none; animation: deal .5s }
+.newcard .playcard { display: flex; align-items: center; background: var(--paper); border: 3px solid var(--ink); border-radius: 10px; color: var(--ink); text-shadow: none; font: 600 17px Oswald, sans-serif; box-shadow: 0 8px 0 #0006; animation: none }
 .units { display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 14px; margin-top: 12px }
 .units img { width: 100%; height: 190px; object-fit: contain }
 .stat { display: flex; justify-content: space-between; gap: 8px; border-bottom: 2px solid #1d1b1622; padding: 2px 0 }
@@ -100,12 +115,14 @@ dialog p { margin: 6px 0; font-weight: 500 }
   #top { padding: 6px 8px; gap: 6px 8px; flex-wrap: wrap; justify-content: flex-end } #top .brand { display: none } #top .players { order: 9; flex: 1 0 100%; justify-content: flex-start }
   .timer { margin-right: auto; text-align: left }
   .actions { bottom: -14px; margin: 0 -14px -14px }
-  .player small { display: none }
+  #top .player small { display: none }
   .player { gap: 5px; padding: 2px 6px; font-size: 15px }
   #dock { min-height: 0; gap: 8px; padding-inline: 10px } #dock .headline { font-size: 19px; width: 100% }
   #hud .phases { font-size: 14px; left: 6px; top: 6px } .phases .round { display: none }
   #hud .alert { top: 56px; font-size: 17px }
   #hud .tools { bottom: 56px }
+  #hud .dicebox { max-width: calc(100% - 16px); width: calc(100% - 16px) }
+  .duel { grid-template-columns: minmax(0, 1fr) 72px minmax(0, 1fr); gap: 6px }
   body[data-screen=home] #panel, body[data-screen=lobby] #panel { left: 8px; right: 8px; width: auto; top: auto; bottom: 8px; max-height: 72dvh; padding: 14px }
   body[data-screen=home] #play, body[data-screen=lobby] #play { margin-bottom: 40dvh }
   #panel .brand { font-size: 34px }

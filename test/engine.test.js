@@ -170,6 +170,16 @@ test('Barragem: 3 tiros por canhão, uma vez por origem no turno, tanque danific
   assert.equal(events(g, 'barrage').length, 3)
   invariant(g)
 })
+test('Barragem: no máximo 3 canhões disparam', (t) => {
+  const r = match(),
+    g = r.game
+  toAttack(r)
+  set(g, 'BR', '0', 5, 0, 6)
+  set(g, 'PE', '1', 20)
+  faces(t, ...Array(40).fill(1))
+  issue(r, 'attack', { from: 'BR', to: 'PE' })
+  assert.equal(events(g, 'barrage').length, 9)
+})
 test('Conquista, transferência, remanejamento e carta ao fim do turno', (t) => {
   const r = match(),
     g = r.game
