@@ -1,13 +1,36 @@
 // Efeitos sonoros do War Season, todos sintetizados com a Web Audio API (nenhum arquivo).
 // Uso: unlock() num gesto do usuário; depois sfx('cannon', { delay: 0.2, volume: 0.8 }).
 
-let ctx, bus, verb, hiss, musicBus, musicTimer
+let ctx, bus, verb, hiss, musicBus, musicTimer, master
 let muted = false
 let wantMusic = false
 const lastPlayed = new Map()
 
 const clamp = (v, min, max) => Math.min(max, Math.max(min, v))
 const rand = (min, max) => min + Math.random() * (max - min)
+
+// Volumes de 0 a 1, guardados no aparelho.
+const volumes = { master: 0.7, effects: 0.8, drums: 0.2 }
+try {
+  const saved = JSON.parse(globalThis.localStorage?.getItem('volumes') || '{}')
+  for (const k of Object.keys(volumes)) if (saved[k] >= 0 && saved[k] <= 1) volumes[k] = saved[k]
+} catch {}
+const DRUMS = 0.45
+export const getVolumes = () => ({ ...volumes })
+export function setVolume(name, value) {
+  if (!Object.hasOwn(volumes, name)) return
+  volumes[name] = clamp(Number(value) || 0, 0, 1)
+  try {
+    globalThis.localStorage?.setItem('volumes', JSON.stringify(volumes))
+  } catch {}
+  try {
+    if (name === 'master' && master) master.gain.setTargetAtTime(volumes.master, ctx.currentTime, 0.02)
+    if (name === 'drums' && musicTimer) {
+      musicBus.gain.cancelScheduledValues(ctx.currentTime)
+      musicBus.gain.setTargetAtTime(DRUMS * volumes.drums, ctx.currentTime, 0.05)
+    }
+  } catch {}
+}
 
 export function isMuted() {
   try {
@@ -69,7 +92,10 @@ function output() {
     curve[i] = Math.sign(x) * (a < 0.7 ? a : 0.7 + 0.25 * Math.tanh((a - 0.7) / 0.25))
   }
   limiter.curve = curve
-  bus.connect(comp).connect(trim).connect(limiter).connect(ctx.destination)
+  bus.connect(comp).connect(trim).connect(limiter)
+  master = ctx.createGain()
+  master.gain.value = volumes.master
+  limiter.connect(master).connect(ctx.destination)
 
   // Ambiência curta de sala, gerada com ruído decaindo.
   const length = Math.floor(ctx.sampleRate * 1.3)
@@ -441,7 +467,7 @@ export function sfx(name, opts) {
   try {
     if (!Object.hasOwn(recipes, name) || isMuted() || !context()) return
     const delay = Math.max(0, Number(opts?.delay) || 0)
-    const volume = clamp(Number(opts?.volume ?? 1) || 0, 0, 1)
+    const volume = clamp(Number(opts?.volume ?? 1) || 0, 0, 1) * volumes.effects
     if (!volume) return
     if (ctx.state === 'running') return play(name, delay, volume)
     // Contexto suspenso: só toca se liberar logo, para não despejar sons atrasados depois.
@@ -480,7 +506,7 @@ function startLoop() {
   if (musicTimer || !context()) return
   musicBus = ctx.createGain()
   musicBus.gain.setValueAtTime(0, ctx.currentTime)
-  musicBus.gain.linearRampToValueAtTime(0.09, ctx.currentTime + 1.5)
+  musicBus.gain.linearRampToValueAtTime(DRUMS * volumes.drums, ctx.currentTime + 1.5)
   musicBus.connect(output())
   nextStep = 0
   step = 0

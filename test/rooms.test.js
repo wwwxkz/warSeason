@@ -180,14 +180,14 @@ test('Ações da sala: passos de bot ritmados, sigilo de cartas e salas antigas'
   assert.equal(advance(room, now), true)
   assert.equal(room.game.events.filter((e) => e.seq > before).length, 1)
   const wait = room.botAt - now
-  assert.ok(wait >= 900 && wait <= 2500)
+  assert.ok(wait >= 350 && wait <= 1500)
   for (let i = 0; i < 200 && room.game.turn === bot; i++) {
     now = room.botAt
     const seq = room.seq
     assert.equal(advance(room, now), true)
-    const rolled = room.game.events.some((e) => e.seq > seq && e.type === 'dice')
-    if (rolled) assert.equal(room.botAt - now, 2500)
-    else assert.ok(room.botAt - now >= 900 && room.botAt - now <= 1400)
+    const rolled = room.game.events.some((e) => e.seq > seq && e.type === 'battle')
+    if (rolled) assert.equal(room.botAt - now, 1500)
+    else assert.ok(room.botAt - now >= 350 && room.botAt - now <= 600)
   }
   assert.equal(room.game.turn, me)
   room.game.players[bot].cards = [{ territory: null, kind: 'x' }]
@@ -195,9 +195,7 @@ test('Ações da sala: passos de bot ritmados, sigilo de cartas e salas antigas'
   assert.equal(seen.players[bot].cardCount, 1)
   for (const key of ['cards', 'goal', 'progress', 'mission']) assert.equal(seen.players[bot][key], undefined)
   assert.ok(seen.players[me].goal && seen.players[me].progress)
-  assert.equal(seen.deck, undefined)
-  assert.equal(seen.discard, undefined)
-  delete room.game.events
+  room.game.version = 1
   assert.equal(advance(room), true)
   assert.equal(room.game, null)
 })

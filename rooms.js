@@ -17,7 +17,7 @@ const random = (n) => crypto.getRandomValues(new Uint32Array(1))[0] % n
 // crypto.randomUUID is missing on plain http pages, getRandomValues is not.
 const newId = () =>
   Array.from(crypto.getRandomValues(new Uint8Array(16)), (n) => n.toString(16).padStart(2, '0')).join('')
-const botDelay = () => 900 + random(501)
+const botDelay = () => 350 + random(251)
 export const newCode = () => Array.from({ length: 6 }, () => alphabet[random(alphabet.length)]).join('')
 export const createRoom = (code) => ({
   code,
@@ -26,7 +26,7 @@ export const createRoom = (code) => ({
   map: 'world',
   game: null,
   revision: 0,
-  settings: { teams: false, events: true, seconds: 90, mode: 'mission' },
+  settings: { teams: false, events: true, seconds: 90, mode: 'mission', soldiersOnly: false },
   chat: [],
 })
 
@@ -96,7 +96,7 @@ export function advance(room, now = Date.now()) {
   const game = room.game
   if (!game || game.phase === 'finished') return false
   // Games saved under the previous rules cannot be resumed: send the room back to the lobby.
-  if (!game.events) {
+  if (game.version !== 2) {
     room.game = null
     room.players.forEach((p) => (p.ready = p.bot))
     room.revision++
@@ -107,8 +107,8 @@ export function advance(room, now = Date.now()) {
     if (now < room.botAt) return false
     const seq = room.seq
     botStep(room)
-    // Give people time to read the dice.
-    if (game.events.some((e) => e.seq > seq && e.type === 'dice')) delay = 2500
+    // Give people time to watch the battle.
+    if (game.events.some((e) => e.seq > seq && e.type === 'battle')) delay = 1500
   } else {
     if (now < game.deadline) return false
     timeout(room)
@@ -122,11 +122,6 @@ export function view(room, me) {
   const publicRoom = structuredClone(room)
   const game = publicRoom.game
   if (!game) publicRoom.palette = palette
-  else {
-    // The draw pile would give away what the others are holding.
-    delete game.deck
-    delete game.discard
-  }
   for (const p of publicRoom.players) {
     delete p.token
     if (!game) continue
@@ -134,6 +129,7 @@ export function view(room, me) {
     stats.cardCount = stats.cards.length
     if (p.id !== me) {
       delete stats.cards
+      delete stats.boosts
       delete stats.goal
       delete stats.progress
       delete stats.mission
@@ -185,7 +181,8 @@ export function apply(room, data) {
         return { left: true }
       }
     } else if (room.game) {
-      if (data.turn != null) check(data.turn === room.game.deadline, 'Este turno já passou.')
+      // Battles push the deadline forward, so any value seen during this turn is valid.
+      if (data.turn != null) check(data.turn >= room.game.opened && data.turn <= room.game.deadline, 'Este turno já passou.')
       const previous = room.game.turn
       act(room, me.id, data)
       if (room.game.turn !== previous) room.botAt = Date.now() + botDelay()
@@ -221,15 +218,16 @@ export function apply(room, data) {
         }
         case 'settings': {
           hostOnly()
-          const { teams, events, seconds, mode } = { ...room.settings, ...data.settings }
+          const { teams, events, seconds, mode, soldiersOnly = false } = { ...room.settings, ...data.settings }
           check(
             typeof teams === 'boolean' &&
               typeof events === 'boolean' &&
+              typeof soldiersOnly === 'boolean' &&
               [30, 60, 90, 120, 180, 300].includes(seconds),
             'Configuração inválida.',
           )
           check(['mission', 'world', 'quick'].includes(mode), 'Modo inválido.')
-          room.settings = { teams, events, seconds, mode }
+          room.settings = { teams, events, seconds, mode, soldiersOnly }
           resetReady()
           break
         }
