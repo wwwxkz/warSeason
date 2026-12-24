@@ -23,6 +23,7 @@ const shopKinds = () => (room?.settings.soldiersOnly ? ['i'] : KINDS)
 const unitName = (k, n) => (n === 1 ? UNITS[k].name : UNITS[k].many)
 const COLORS = ['Vermelho', 'Azul', 'Amarelo', 'Verde', 'Roxo', 'Rosa', 'Laranja', 'Turquesa']
 const PHASES = ['reinforce', 'attack', 'move'], PHASE_NAMES = ['Reforçar', 'Atacar', 'Mover']
+const stayed = (code) => Object.fromEntries(KINDS.map((k) => [k, land(code)[k] - (G().arrived?.[code]?.[k] || 0)]))
 
 let room, me, token, clockDiff = 0, busy = false, solo = false
 let board, boardKey, demoTimer, pictures = {}
@@ -432,9 +433,9 @@ function allied(id) {
 const near = (code) => mapDef().territories[code].neighbors
 const attackTargets = (from) => (G().phase !== 'attack' || total(land(from)) < 2 ? [] : near(from).filter((to) => land(to).owner !== me && !allied(land(to).owner)))
 function moveTargets(from) {
-  if (total(land(from)) < 2) return []
+  if (total(land(from)) < 2 || !total(stayed(from))) return []
   const own = near(from).filter((to) => land(to).owner === me)
-  if (!land(from).t) return own
+  if (!stayed(from).t) return own
   const far = own.flatMap(near).filter((c) => c !== from && land(c).owner === me)
   return [...new Set([...own, ...far])]
 }
@@ -443,9 +444,15 @@ const isFar = () => source && destination && !near(source).includes(destination)
 const canAct = () => mine() && !playing && G().phase !== 'finished' && owned(me).length > 0
 const RED = '#ff3b24', GREEN = '#25e07c'
 const squad = () => squadOf(land(source), total(land(source)) - 1)
+// Quem pode agir nesta fase, para destacar antes mesmo da primeira escolha.
+const mineCodes = () => Object.keys(G().territories).filter((c) => land(c).owner === me)
+const ready = () => (G().phase === 'reinforce' ? [] : mineCodes().filter((c) => (G().phase === 'attack' ? attackTargets(c) : moveTargets(c)).length))
+// Sem botões de modo: a fase diz se o toque no alvo ataca ou move.
+const setMode = () => (mode = source && G().phase !== 'reinforce' ? (G().phase === 'move' ? 'move' : 'attack') : null)
 function attackNow() {
   const go = { type: 'attack', from: source, to: destination }
-  source = destination = mode = null
+  // A origem continua escolhida para atacar de novo.
+  destination = null
   refresh()
   return act(go)
 }
@@ -454,6 +461,7 @@ function choose(code) {
   if (g.phase === 'finished') return
   if (!mine() || playing) return toast(describe(code))
   sfx('click')
+  setMode()
   if (mode && targets().includes(code)) {
     destination = code
     if (mode === 'attack') {
@@ -461,8 +469,9 @@ function choose(code) {
       const force = squad()
       if (!force.t && !force.g) return attackNow()
     } else {
-      const t = land(source)
-      qty = isFar() ? { i: 0, t: Math.min(t.t, total(t) - 1), g: 0 } : { ...squad() }
+      const free = stayed(source), most = total(land(source)) - 1
+      qty = { i: 0, t: isFar() ? Math.min(free.t, most) : 0, g: 0 }
+      if (!isFar()) for (const k of KINDS) qty[k] = Math.min(free[k], most - total(qty))
     }
   } else if (code === source) source = destination = mode = null
   else if (land(code).owner === me) {
@@ -472,6 +481,7 @@ function choose(code) {
   refresh()
 }
 function refresh() {
+  setMode()
   selection()
   renderDock()
   renderBoardUi()
@@ -479,13 +489,14 @@ function refresh() {
 function selection() {
   if (!board) return
   const color = mode === 'move' ? GREEN : RED
+  if (!source && canAct()) return board.select(null, ready(), '#ffd23a'), board.arrow()
   board.select(source, destination ? [destination] : targets(), color)
   if (source && destination) board.arrow(source, destination, color)
   else board.arrow()
 }
 function limits() {
   const t = land(source)
-  return isFar() ? { i: 0, t: t.t, g: 0 } : { i: t.i, t: t.t, g: t.g }
+  return isFar() ? { i: 0, t: stayed(source).t, g: 0 } : stayed(source)
 }
 const stepper = (k) => `<div class="stepper"><span>${UNITS[k].many}</span>${button('less', '−', '', `data-kind="${k}" aria-label="Menos ${UNITS[k].many}"`)}<b>${qty[k]}</b>${button('more', '+', '', `data-kind="${k}" aria-label="Mais ${UNITS[k].many}"`)}</div>`
 const side_ = (label, code, n, note) => `<div class="side"><small>${label}</small><b>${chip(player(land(code).owner))} ${esc(landName(code))}</b><span class="count">${n}</span><small>${note}</small></div>`
@@ -493,7 +504,7 @@ function confirmHtml() {
   if (mode === 'move') {
     const l = limits()
     return `<h3>Mover de ${esc(landName(source))} para ${esc(landName(destination))}?</h3>${KINDS.filter((k) => l[k]).map(stepper).join('')}
-      <p class="muted">${isFar() ? 'Tão longe, só tanques. ' : ''}Mover encerra o seu turno.</p>
+      <p class="muted">${isFar() ? 'Tão longe, só tanques. ' : ''}Cada tropa anda uma vez por turno.</p>
       <div class="row">${button('move', 'Sim, mover', 'green grow', off(!total(qty)))}${button('back', 'Voltar')}</div>`
   }
   const force = squad(), target = land(destination)
@@ -507,31 +518,40 @@ function confirmHtml() {
 function renderBoardUi() {
   const bar = $('#actions'), box = $('#confirm'), tags = $('#tags')
   if (!bar) return
-  const open_ = canAct() && source && G().phase !== 'reinforce'
+  const open_ = canAct() && G().phase !== 'reinforce'
+  const move = G().phase === 'move'
+  const goals = open_ && source && !destination ? targets() : []
   bar.hidden = !open_ || !!destination
   if (!bar.hidden) {
-    bar.innerHTML = mode
-      ? `<span>${mode === 'attack' ? 'Toque num inimigo em vermelho' : 'Toque num destino em verde'}</span>${button('back', 'Cancelar')}`
-      : `${G().phase === 'attack' ? button('modeAttack', 'Atacar', 'go', off(!attackTargets(source).length)) : ''}${button('modeMove', 'Mover', 'green', off(!moveTargets(source).length))}`
+    const hint = !source
+      ? (ready().length ? `Toque num território seu destacado para ${move ? 'mover' : 'atacar'}` : move ? 'Nada para mover: encerre o turno' : 'Nenhum ataque possível: encerre os ataques')
+      : goals.length
+        ? `Agora toque no ${move ? 'destino ➜' : 'inimigo ⚔'}`
+        : total(land(source)) < 2 ? 'Precisa de 2 tropas aqui' : move ? 'Daqui não dá para mover' : 'Nenhum inimigo vizinho'
+    bar.innerHTML = `<span>${hint}</span>${source ? button('back', 'Cancelar') : ''}`
   }
   box.hidden = !open_ || !destination
   if (!box.hidden) box.innerHTML = confirmHtml()
-  tags.innerHTML = open_
-    ? `<span class="tag own" data-at="${source}">SEU: ${esc(landName(source))}</span>${destination ? `<span class="tag ${mode}" data-at="${destination}">${mode === 'attack' ? 'ALVO' : 'PARA'}: ${esc(landName(destination))}</span>` : ''}`
+  const marker = (code) => `<button type="button" class="tag hit ${mode}" data-action="target" data-at="${code}" data-code="${code}" aria-label="${mode === 'move' ? 'Mover para' : 'Atacar'} ${esc(landName(code))}" title="${esc(describe(code))}">${mode === 'move' ? '➜' : '⚔'}</button>`
+  const html = open_ && source
+    ? `<span class="tag own" data-at="${source}">SEU: ${esc(landName(source))}</span>${goals.map(marker).join('')}${destination ? `<span class="tag ${mode}" data-at="${destination}">${mode === 'attack' ? 'ALVO' : 'PARA'}: ${esc(landName(destination))}</span>` : ''}`
     : ''
+  // Só redesenha quando muda, para o marcador não sumir debaixo do dedo.
+  if (tags.dataset.html !== html) tags.innerHTML = tags.dataset.html = html
   placeTags()
 }
 function placeTags() {
   if (!board?.where) return
   for (const tag of document.querySelectorAll('#tags .tag')) {
     const [x, y] = board.where(tag.dataset.at)
-    const at = `${Math.round(x)}px ${Math.round(y + (tag.classList.contains('own') ? -52 : 22))}px`
+    const at = `${Math.round(x)}px ${Math.round(y + (tag.classList.contains('own') ? -52 : tag.classList.contains('hit') ? 4 : 22))}px`
     if (tag.style.translate !== at) tag.style.translate = at
   }
 }
 function renderDock() {
   const g = G()
   if (!g) return
+  setMode()
   const stats = g.players[me]
   const small = `<span class="only-small row">${button('mission', 'Missão')}${button('cards', 'Cartas ' + (stats.cards.length + stats.boosts), 'gold')}${button('more_', 'Mais')}</span>`
   let html
@@ -543,17 +563,17 @@ function renderDock() {
     const canUnit = (k) => button('place', `${UNITS[k].name} · ${UNITS[k].cost}`, k === 'i' ? 'go' : '', `data-kind="${k}" ${off(!source || stats.reserve < UNITS[k].cost)}`)
     html = `<span class="headline">${source ? esc(landName(source)) : 'Toque num território seu'}<br><span class="red">${stats.reserve} pontos de reforço</span></span>
       ${shopKinds().map(canUnit).join('')}${shopKinds().length > 1 ? button('placeAll', 'Tudo em soldados', '', off(!source || !stats.reserve)) : ''}<span class="grow"></span>
-      ${stats.boosts ? button('boost', 'Usar reforço +' + BOOST, 'gold') : ''}${findTrade(stats.cards) ? button('cards', 'Troca disponível: +' + g.tradeValue, 'gold ready') : ''}${button('undo', 'Desfazer')}${button('next', 'Ir para o ataque', 'gold', off(stats.cards.length >= 5))}`
+      ${stats.boosts ? button('boost', 'Usar reforço +' + BOOST, 'gold') : ''}${findTrade(stats.cards) ? button('cards', 'Troca disponível: +' + g.tradeValue, 'gold ready') : ''}${button('undo', 'Desfazer')}${button('next', g.round === 1 ? 'Encerrar turno' : 'Ir para o ataque', 'gold', off(stats.cards.length >= 5))}`
   } else if (g.phase === 'attack') {
-    html = `<span class="headline grow">${destination ? 'Confirme o ataque' : mode ? 'Escolha o alvo' : source ? esc(landName(source)) + ': atacar ou mover?' : 'Toque num território seu'}</span>${button('next', 'Encerrar ataques', 'gold')}`
+    html = `<span class="headline grow">${destination ? 'Confirme o ataque' : 'Ataque quantas vezes quiser'}</span>${button('next', 'Encerrar ataques', 'gold')}`
   } else {
-    html = `<span class="headline grow">${destination ? 'Confirme o movimento' : mode ? 'Escolha o destino' : 'Mova uma vez ou encerre o turno'}</span>${button('next', 'Encerrar turno', 'gold')}`
+    html = `<span class="headline grow">${destination ? 'Confirme o movimento' : 'Mova suas tropas'}</span>${button('next', 'Encerrar turno', 'gold')}`
   }
   dock.innerHTML = html + (canAct() ? picker() : '') + small
 }
 // Alternativa ao toque no mapa, para teclado e leitor de tela.
 function picker() {
-  const codes = Object.keys(G().territories).filter((c) => (mode ? targets().includes(c) : land(c).owner === me))
+  const codes = [...new Set([...targets(), ...mineCodes()])]
   return `<select class="picker" id="picker" aria-label="Escolher território"><option value="">Escolher na lista…</option>${codes.map((c) => `<option value="${c}">${esc(describe(c))}</option>`).join('')}</select>`
 }
 function missionCard() {
@@ -638,9 +658,9 @@ function help() {
   const unit = (k, text) => `<div class="lesson-unit"><img src="${img[k] || ''}" alt=""><p><b>${UNITS[k].name}</b><br>${text}</p></div>`
   const pages = [
     ['Seu objetivo', '<p>Cada jogador tem uma <b>missão secreta</b>, mostrada ao lado do mapa com o seu progresso.</p><p>Cumpra a missão e segure até o <b>fim da rodada</b>. Os outros ainda têm esse tempo para impedir você.</p>'],
-    ['1 · Reforçar', `<p>No começo da vez você ganha pontos: no mínimo 3, e mais se dominar um continente inteiro.</p><p>Toque num <b>território seu</b>, escolha as tropas com − e + e confirme em <b>Colocar tropas</b>. Errou? Use <b>Desfazer</b>.</p><p>Pontos que sobram ficam guardados.</p>`],
-    ['2 · Atacar', '<p>Toque num território seu, escolha <b class="red">Atacar</b> e toque num <b class="red">inimigo em vermelho</b>.</p><p>Com tanque ou artilharia aparece uma confirmação com a chance de conquistar; só com soldados o ataque sai direto. Todas as tropas disponíveis lutam até vencer ou cair.</p><p><b>Venceu:</b> os sobreviventes ocupam o território.<br><b>Perdeu:</b> quem ficou em casa está salvo.</p><p>Uma tropa sempre fica para guardar a origem.</p>'],
-    ['3 · Mover', `<p>Toque num território seu, escolha <b class="green">Mover</b> e toque num <b class="green">território seu em verde</b>.</p><p>É um movimento por turno, e ele <b>encerra a sua vez</b>.${only ? '' : ' Só tanques andam dois territórios.'}</p>`],
+    ['1 · Reforçar', `<p>No começo da vez você ganha pontos: metade dos seus territórios (no mínimo 3), e mais se dominar um continente inteiro. Na <b>primeira rodada</b> ninguém ataca.</p><p>Toque num <b>território seu</b>, escolha as tropas com − e + e confirme em <b>Colocar tropas</b>. Errou? Use <b>Desfazer</b>.</p><p>Pontos que sobram ficam guardados.</p>`],
+    ['2 · Atacar', '<p>Toque num território seu e depois no <b class="red">⚔</b> do inimigo. Ataque <b>quantas vezes quiser</b> e toque em <b>Encerrar ataques</b>.</p><p>Com tanque ou artilharia aparece uma confirmação com a chance de conquistar; só com soldados o ataque sai direto. Todas as tropas disponíveis lutam até vencer ou cair.</p><p><b>Venceu:</b> os sobreviventes ocupam o território.<br><b>Perdeu:</b> quem ficou em casa está salvo.</p><p>Uma tropa sempre fica para guardar a origem.</p>'],
+    ['3 · Mover', `<p>Depois dos ataques, toque num território seu e no <b class="green">➜</b> do destino. Mova quantas vezes quiser; cada tropa anda <b>uma vez</b> por turno.</p><p>Termine em <b>Encerrar turno</b>.${only ? '' : ' Só tanques andam dois territórios.'}</p>`],
     ['Cartas de troca', `<p>A <b>primeira conquista</b> do turno joga o dado, e ele decide a carta:</p>${only ? '<p>Nesta partida todas são de <b>Soldado</b>.</p>' : '<p>1 ou 2: Soldado · 3 ou 4: Artilharia<br>5: Tanque · 6: Coringa</p>'}<p>Junte <b>três iguais ou três diferentes</b> e troque no reforço. Cada troca da partida vale mais: 4, 6, 8, 10, 12, 15…</p><p>Se a carta for de um território seu, ele ganha 2 soldados. Com 5 cartas, trocar é obrigatório.</p>`],
     ['Cartas de reforço', `<p>Conquiste <b>${BOOST_AT} territórios no mesmo turno</b> para ganhar uma.</p><p>Use quando quiser, na hora de reforçar: ela vale <b class="gold-text">+${BOOST} pontos</b> na hora. Fica em <b>Cartas</b>.</p>`],
     ['As peças', only ? unit('i', 'Custa 1. Nesta partida só existem soldados.') : unit('i', 'Custa 1. A melhor para defender.') + unit('g', 'Custa 2. Até 3 peças atiram antes da luta. Defende mal.') + unit('t', 'Custa 3. Aguenta 2 golpes, ataca com +1 e anda 2 territórios.')],
@@ -794,13 +814,10 @@ document.addEventListener('click', async (e) => {
     case 'boost':
       modal.close()
       return act({ type: 'boost' })
-    case 'modeAttack':
-    case 'modeMove':
-      mode = action === 'modeAttack' ? 'attack' : 'move'
-      return refresh()
+    case 'target': return choose(code)
     case 'back':
       if (destination) destination = null
-      else mode = null
+      else source = null
       return refresh()
     case 'units': return units()
     case 'invite':
@@ -872,6 +889,7 @@ document.addEventListener('click', async (e) => {
     case 'move': {
       const go = { type: 'move', from: source, to: destination, units: { ...qty } }
       source = destination = mode = null
+      refresh()
       return act(go)
     }
   }

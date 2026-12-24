@@ -31,6 +31,7 @@ function faces(t, ...values) {
 }
 const events = (g, type) => g.events.filter((e) => e.type === type)
 function toAttack(room) {
+  room.game.round = 2 // the first round is only for placing
   issue(room, 'next')
 }
 function invariant(g) {
@@ -78,6 +79,26 @@ test('Distribuição inicial e bônus de continente', () => {
   assert.equal(g.turn, '1')
   assert.equal(g.players[1].reserve, 3 + 2)
 })
+test('Primeira rodada só reforça, e cada tropa se move uma vez', () => {
+  const r = match('americas', 2),
+    g = r.game
+  issue(r, 'next')
+  assert.deepEqual([g.turn, g.phase], ['1', 'reinforce'])
+  issue(r, 'next')
+  assert.equal(g.round, 2)
+  issue(r, 'next')
+  set(g, 'BR', '0', 4)
+  set(g, 'AR', '0', 1)
+  const to = maps.americas.territories.AR.neighbors.find((c) => c !== 'BR')
+  set(g, to, '0', 1)
+  const units = { i: 2, t: 0, g: 0 }
+  issue(r, 'move', { from: 'BR', to: 'AR', units })
+  assert.deepEqual([g.turn, g.phase], ['0', 'move'])
+  assert.throws(() => issue(r, 'move', { from: 'AR', to, units: { i: 2, t: 0, g: 0 } }))
+  issue(r, 'move', { from: 'BR', to: 'AR', units: { i: 1, t: 0, g: 0 } })
+  issue(r, 'next')
+  assert.equal(g.turn, '1')
+})
 test('Compra de unidades por pontos, desfazer e passar guardando reserva', () => {
   const r = match('world', 2),
     g = r.game,
@@ -98,6 +119,7 @@ test('Compra de unidades por pontos, desfazer e passar guardando reserva', () =>
   assert.deepEqual([g.players[0].reserve, g.territories[to].troops], [10, 3])
   assert.equal(events(g, 'place').length, 2)
   issue(r, 'place', { to, unit: 'i', count: 1 })
+  g.round = 2
   issue(r, 'next')
   assert.equal(g.phase, 'attack')
   assert.equal(g.players[0].reserve, 9)
@@ -235,6 +257,7 @@ test('Trocas: regras, valor progressivo, bônus de território e troca obrigató
   assert.equal(g.phase, 'reinforce')
   issue(r, 'trade', { cards: [0, 1, 2] })
   assert.equal(events(g, 'trade').at(-1).territory, null)
+  g.round = 2
   issue(r, 'next')
   assert.equal(g.phase, 'attack')
 })
@@ -290,6 +313,7 @@ test('Missões compartilhadas, acordos temporários, privacidade e proteção de
   assert.throws(() => issue(r, 'offer', { to: '1', rounds: 1 }))
   issue(r, 'reply', { from: '0', accept: true }, '1')
   toAttack(r)
+  g.round = 1
   g.territories.BR.owner = '0'
   g.territories.AR.owner = '1'
   g.territories.PE.owner = '2'

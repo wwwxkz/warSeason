@@ -16,9 +16,9 @@ With Docker: `docker compose up -d --build`. Without it (Node 22 or newer): `npm
 
 ### How to play
 
-The interface is in Portuguese. Each turn has three steps: reinforce, attack and move. The book icon in the game opens a step-by-step tutorial.
+The interface is in Portuguese. Each turn has three steps, as in the War board game: reinforce, attack and move. The first round is only for placing armies. The book icon in the game opens a step-by-step tutorial.
 
-**Reinforce.** You receive points: one per three territories you hold (at least 3), plus a bonus for each whole continent. Buy units with them:
+**Reinforce.** You receive points: one per two territories you hold (at least 3), plus a bonus for each whole continent. Buy units with them:
 
 | Unit | Cost | Hits to destroy | Special |
 |---|---|---|---|
@@ -28,9 +28,9 @@ The interface is in Portuguese. Each turn has three steps: reinforce, attack and
 
 Every territory starts with 3 soldiers. You can undo placements, and you can end the step early to keep the unspent points.
 
-**Attack.** Tap a territory of yours, choose Attack and tap an enemy glowing red. A soldiers-only force attacks at once; with tanks or artillery you confirm first. Every troop that can leave goes. They fight until they conquer the territory or fall: survivors move in, and whoever stayed home is safe if the attack fails. Under the hood each exchange compares up to 3 rolls per side and ties go to the defender. Losses are soldiers first, then artillery, tanks last. Your weakest unit always stays behind. Artillery fires the first time each turn its territory attacks.
+**Attack.** Tap a territory of yours, then the ⚔ mark on an enemy. Attack as many times as you like. A soldiers-only force attacks at once; with tanks or artillery you confirm first. Every troop that can leave goes. They fight until they conquer the territory or fall: survivors move in, and whoever stayed home is safe if the attack fails. Under the hood each exchange compares up to 3 rolls per side and ties go to the defender. Losses are soldiers first, then artillery, tanks last. Your weakest unit always stays behind. Artillery fires the first time each turn its territory attacks.
 
-**Move.** One move per turn, which ends the turn. Units go to a neighboring territory of yours; tanks alone may go 2 territories, through your own land.
+**Move.** After attacking, tap a territory of yours and the ➜ mark on the destination. Move as often as you like, but each unit only once per turn. Units go to a neighboring territory of yours; tanks alone may go 2 territories, through your own land.
 
 **Cards.** The first conquest of a turn rolls a die that decides your card: 1-2 soldier, 3-4 artillery, 5 tank, 6 joker. Trade three equal or three different ones (jokers are wild). The value grows for everybody: 4, 6, 8, 10, 12, 15, then +5. If you own the territory on a traded card it gets 2 soldiers. With 5 or more cards you must trade. Eliminating a player gives you their cards.
 

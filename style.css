@@ -75,6 +75,14 @@ body[data-screen=home] #top .brand, body[data-screen=lobby] #top .brand { displa
 body[data-screen=home] #side, body[data-screen=lobby] #side, body[data-screen=home] #dock, body[data-screen=lobby] #dock { display: none }
 @media (min-width: 861px) { body[data-screen=home] #play, body[data-screen=lobby] #play { margin-left: 420px } }
 
+/* Tela inicial: a pintura original, com o painel no céu para não cobrir o exército. */
+body[data-screen=home] { background: #fedc9f url(assets/battle.webp) center bottom / cover fixed }
+body[data-screen=home] #play { visibility: hidden }
+@media (min-width: 861px) {
+  body[data-screen=home] #play { margin-left: 0 }
+  body[data-screen=home] #panel { left: 50%; translate: -50% 0; top: 16px; bottom: auto; max-height: calc(100dvh - 32px) }
+}
+
 dialog { color: var(--text); width: min(560px, 94vw); max-height: 90dvh; overflow: auto; padding: 18px; border: 3px solid var(--ink); border-radius: 14px; background: var(--paper); box-shadow: 0 8px 0 #0006 }
 dialog.wide { width: min(980px, 96vw) }
 dialog::backdrop { background: #1d1b16b3 }
@@ -124,6 +132,9 @@ button.ready { animation: glow 1.2s infinite }
 .slide { display: grid; grid-template-columns: 74px 1fr 56px; align-items: center; gap: 10px } .slide input { padding: 0; border: 0; background: none; accent-color: var(--yellow) }
 .playcard.boost { display: flex; align-items: center; border: 3px solid var(--ink); border-radius: 10px; font: 600 16px Oswald, sans-serif; width: 104px; height: 140px; flex: none } .boost strong { padding: 4px; align-self: stretch; text-align: center; background: var(--head); color: #fff } .plus { font-size: 44px; line-height: 1; color: #a86b00 }
 
+#tags button.hit { left: -20px; width: 40px; height: 40px; min-height: 0; padding: 0; border-radius: 50%; font-size: 22px; line-height: 1; pointer-events: auto; border: 3px solid #fff; box-shadow: 0 3px 0 #000 }
+#tags button.hit.attack { background: var(--red); color: #fff } #tags button.hit.move { background: var(--green); color: #fff }
+
 #offline { position: fixed; top: 0; left: 50%; translate: -50% 0; z-index: 9; padding: 6px 16px; background: var(--red); color: #fff; border-radius: 0 0 10px 10px }
 .only-small { display: none }
 @media (max-width: 860px) {
@@ -145,5 +156,7 @@ button.ready { animation: glow 1.2s infinite }
   body[data-screen=home] #panel, body[data-screen=lobby] #panel { left: 8px; right: 8px; width: auto; top: auto; bottom: 8px; max-height: 72dvh; padding: 14px }
   body[data-screen=home] #play, body[data-screen=lobby] #play { margin-bottom: 40dvh }
   #panel .brand { font-size: 34px }
+  body[data-screen=home] { background-image: url(assets/mobile.webp) }
+  body[data-screen=home] #panel { top: 62px; bottom: auto; max-height: calc(100dvh - 74px) }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important } }
