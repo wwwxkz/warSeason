@@ -28,7 +28,7 @@ The interface is in Portuguese. Each turn has three steps: reinforce, attack and
 
 Every territory starts with 3 soldiers. You can undo placements, and you can end the step early to keep the unspent points.
 
-**Attack.** Tap a territory of yours, choose Attack, tap an enemy glowing red and decide how many troops to send. They fight until they conquer the territory or fall: survivors move in, and whoever stayed home is safe if the attack fails. Under the hood each exchange compares up to 3 rolls per side and ties go to the defender. Losses are soldiers first, then artillery, tanks last. Your weakest unit always stays behind. Artillery fires the first time each turn its territory attacks.
+**Attack.** Tap a territory of yours, choose Attack and tap an enemy glowing red. A soldiers-only force attacks at once; with tanks or artillery you confirm first. Every troop that can leave goes. They fight until they conquer the territory or fall: survivors move in, and whoever stayed home is safe if the attack fails. Under the hood each exchange compares up to 3 rolls per side and ties go to the defender. Losses are soldiers first, then artillery, tanks last. Your weakest unit always stays behind. Artillery fires the first time each turn its territory attacks.
 
 **Move.** One move per turn, which ends the turn. Units go to a neighboring territory of yours; tanks alone may go 2 territories, through your own land.
 

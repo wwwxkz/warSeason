@@ -27,8 +27,8 @@ const PHASES = ['reinforce', 'attack', 'move'], PHASE_NAMES = ['Reforçar', 'Ata
 let room, me, token, clockDiff = 0, busy = false, solo = false
 let board, boardKey, demoTimer, pictures = {}
 let source, destination, selectionKey, qty = { i: 0, t: 0, g: 0 }, cardPick = []
-let queue = [], playing = false, lastSeq = 0, skip = false
-let mode = null, popup = null, amount = 1, shownLeft = null, shownTurn, losses = []
+let queue = [], playing = false, lastSeq = 0, skip = false, fast = localStorage.fast === 'on'
+let mode = null
 let panelName, toastTimer, lastTick, diplomacy
 
 const player = (id) => room.players.find((p) => p.id === id)
@@ -138,14 +138,7 @@ async function loop() {
       if (!solo) await request({ type: 'state', revision: room.revision }, true)
       else if (!playing && soloRoom) {
         const next = structuredClone(soloRoom)
-        // Pulando: resolve de uma vez todas as jogadas dos bots até a minha vez.
-        let moved = false
-        for (let n = 0; skip && n < 500 && next.game?.phase !== 'finished' && next.game.turn !== me; n++) {
-          next.botAt = 0
-          if (!local.advance(next)) break
-          moved = true
-        }
-        if (moved || local.advance(next)) {
+        if (local.advance(next)) {
           soloRoom = next
           saveSolo()
           room = local.view(soloRoom, me)
@@ -154,7 +147,7 @@ async function loop() {
       }
     }
   } finally {
-    setTimeout(loop, solo ? 250 : document.hidden ? 4000 : 1000)
+    setTimeout(loop, solo ? 250 : document.hidden ? 4000 : 600)
   }
 }
 const invite = (code) => location.origin + location.pathname + '?sala=' + encodeURIComponent(code)
@@ -168,8 +161,8 @@ function forget(code) {
   solo = false
   queue = []
   lastSeq = 0
-  modal.close()
   music(false)
+  modal.close()
   history.replaceState(null, '', location.pathname)
   home()
 }
@@ -186,6 +179,7 @@ function mountBoard(kind) {
   try {
     if (kind.startsWith('game')) {
       board = window.WS.board(stage, { key: room.map, shapes: shapes[room.map], players: playerColors(), state: boardState(), onPick: choose, onHover: hover, sfx })
+      board.setSpeed(fast ? 2.4 : 1)
     } else demoBoard(kind.split(':')[1] || 'world')
   } catch (error) {
     console.error(error)
@@ -218,7 +212,7 @@ function unitPictures(color) {
 function hover(code) {
   const tip = $('#hud .tip')
   if (!tip) return
-  if (popup) code = null
+  if (source) code = null
   tip.hidden = !code
   if (code) tip.textContent = describe(code)
 }
@@ -234,15 +228,10 @@ function announce(event) {
   if (type === 'turn') {
     sfx(event.player === me ? 'turn' : 'otherTurn')
     toast(event.player === me ? 'Sua vez, rodada ' + event.round : 'Vez de ' + player(event.player)?.name)
-    if (event.player === me) {
-      skip = false
-      if (losses.length) showAlert('Enquanto você esperava, perdeu ' + losses.join(', '))
-      losses = []
-    }
   } else if (type === 'battle') {
     if (event.defender === me) {
       sfx('defend')
-      if (event.won) losses.push(landName(event.to))
+      showAlert(landName(event.to) + ' está sob ataque')
     }
     toast(`${landName(event.from)} ataca ${landName(event.to)}`)
   } else if (type === 'trade') {
@@ -296,13 +285,20 @@ function flash(html) {
 async function playQueue() {
   if (playing) return
   playing = true
-  popup = null
-  refresh()
+  mode = destination = null
+  renderDock()
+  renderBoardUi()
   while (queue.length && board && boardKey.startsWith('game')) {
     const event = queue.shift()
     announce(event)
-    if (document.hidden || queue.length > 40) continue
-    board.setSpeed(skip ? 30 : queue.length > 5 ? 2.5 : 1)
+    // Uma fila longa acelera; só é cortada se ficar grande demais para acompanhar.
+    if (skip || document.hidden || queue.length > 40) {
+      conclude(event)
+      continue
+    }
+    // Se a minha vez já chegou, o que falta passa depressa para não travar a jogada.
+    const late = queue.some((e) => e.type === 'turn' && e.player === me)
+    board.setSpeed(late ? 5 : queue.length > 4 ? 2.5 : fast ? 2.4 : 1)
     try {
       await board.play(event)
     } catch (error) {
@@ -311,7 +307,7 @@ async function playQueue() {
     conclude(event)
   }
   queue = []
-  playing = false
+  playing = skip = false
   if (room?.game) {
     board?.sync(boardState())
     renderGame()
@@ -325,10 +321,9 @@ function screen(name) {
 function topBar(players = '') {
   top_.innerHTML = `<span class="brand">WAR <b>SEASON</b></span><div class="players">${players}</div>
     ${room?.game && G().phase !== 'finished' ? '<span class="timer" id="timer"></span>' : ''}
-    ${square('help', 'book-open', 'Como jogar', 'book')}
     ${square('volume', isMuted() ? 'volume-x' : 'volume-2', 'Volume')}
-    ${square('menu', 'settings', 'Menu')}
-    ${room && !room.game ? square('leave', 'log-out', 'Sair da sala') : ''}`
+    ${square('help', 'book-open', 'Como jogar')}
+    ${room ? square('leave', 'log-out', 'Sair da sala') : ''}`
 }
 function home(join = !!codeFromURL(), code = codeFromURL(), name = localStorage.playerName || '') {
   screen('home')
@@ -415,10 +410,8 @@ function render() {
       screen('game')
       panel.innerHTML = hud.innerHTML = ''
       modal.close()
-      reset()
-      selectionKey = null
-      losses = []
-      drums()
+      source = destination = mode = selectionKey = null
+      music(getVolumes().drums > 0)
     }
     mountBoard('game:' + room.map + ':' + room.code)
     const news = G().events.filter((e) => e.seq > lastSeq)
@@ -437,10 +430,7 @@ function allied(id) {
   return (room.settings.teams && player(id).team === player(me).team) || G().alliances.some((a) => [a.to, a.from].includes(me) && [a.to, a.from].includes(id))
 }
 const near = (code) => mapDef().territories[code].neighbors
-function attackTargets(from) {
-  if (G().phase !== 'attack' || total(land(from)) < 2) return []
-  return near(from).filter((to) => land(to).owner !== me && !allied(land(to).owner))
-}
+const attackTargets = (from) => (G().phase !== 'attack' || total(land(from)) < 2 ? [] : near(from).filter((to) => land(to).owner !== me && !allied(land(to).owner)))
 function moveTargets(from) {
   if (total(land(from)) < 2) return []
   const own = near(from).filter((to) => land(to).owner === me)
@@ -452,36 +442,39 @@ const targets = () => (!source || !mode ? [] : mode === 'attack' ? attackTargets
 const isFar = () => source && destination && !near(source).includes(destination)
 const canAct = () => mine() && !playing && G().phase !== 'finished' && owned(me).length > 0
 const RED = '#ff3b24', GREEN = '#25e07c'
-
-function reset() {
-  source = destination = mode = popup = null
-  qty = { i: 0, t: 0, g: 0 }
+const squad = () => squadOf(land(source), total(land(source)) - 1)
+function attackNow() {
+  const go = { type: 'attack', from: source, to: destination }
+  source = destination = mode = null
+  refresh()
+  return act(go)
 }
 function choose(code) {
+  const g = G()
+  if (g.phase === 'finished') return
+  if (!mine() || playing) return toast(describe(code))
   sfx('click')
-  if (popup && popup.code === code && !mode) reset()
-  else if (mode && targets().includes(code)) {
+  if (mode && targets().includes(code)) {
     destination = code
-    if (mode === 'attack') amount = total(land(source)) - 1
-    else {
+    if (mode === 'attack') {
+      // Só soldados: ataca direto, sem janela de confirmação.
+      const force = squad()
+      if (!force.t && !force.g) return attackNow()
+    } else {
       const t = land(source)
-      qty = isFar() ? { i: 0, t: Math.min(t.t, total(t) - 1), g: 0 } : { ...squadOf(t, total(t) - 1) }
+      qty = isFar() ? { i: 0, t: Math.min(t.t, total(t) - 1), g: 0 } : { ...squad() }
     }
-    popup = { kind: mode, code }
-  } else {
-    reset()
-    popup = { kind: 'info', code }
-    if (land(code).owner === me) {
-      source = code
-      if (canAct()) popup.kind = G().phase === 'reinforce' ? (G().players[me].reserve ? 'place' : 'info') : 'menu'
-    }
-  }
+  } else if (code === source) source = destination = mode = null
+  else if (land(code).owner === me) {
+    source = code
+    destination = mode = null
+  } else return toast(describe(code))
   refresh()
 }
 function refresh() {
   selection()
   renderDock()
-  renderPop()
+  renderBoardUi()
 }
 function selection() {
   if (!board) return
@@ -490,96 +483,73 @@ function selection() {
   if (source && destination) board.arrow(source, destination, color)
   else board.arrow()
 }
-
-/* Cartão que abre junto do território. */
-const pieces = (t) => `<span class="pieces">${KINDS.filter((k) => t[k]).map((k) => `<span title="${unitName(k, t[k])}"><img src="${unitPictures(player(t.owner ?? me).color)[k] || ''}" alt="${unitName(k, t[k])}"><b>${t[k]}</b></span>`).join('')}</span>`
-const pips = (n) => '<span class="pips">' + [1, 2, 3].map((i) => `<i class="${i <= n ? 'f' : ''}"></i>`).join('') + '</span>'
-const stepper = (k) => `<div class="stepper">${button('less', '−', '', `data-kind="${k}" aria-label="Menos ${UNITS[k].many}"`)}<b>${qty[k]}</b>${button('more', '+', '', `data-kind="${k}" aria-label="Mais ${UNITS[k].many}"`)}</div>`
-const spent = () => KINDS.reduce((sum, k) => sum + qty[k] * UNITS[k].cost, 0)
-function chance() {
-  const squad = squadOf(land(source), amount)
-  return window.WS?.odds(squad, land(destination), 1500, !G().barraged.includes(source)) ?? '?'
-}
-function popHtml() {
-  const { kind, code } = popup, t = land(code)
-  const head = (title, extra = '') => `<div class="row spread"><h3>${title}</h3>${extra}${button('closePop', icon('x'), 'bare', 'aria-label="Fechar"')}</div>`
-  if (kind === 'info') return `${head(esc(landName(code)))}<div class="row">${chip(player(t.owner))}<span class="muted">${t.owner === me ? 'Seu território' : esc(player(t.owner).name)}</span></div>${pieces(t)}${t.hurt ? '<p class="muted">Um tanque está avariado.</p>' : ''}`
-  if (kind === 'menu') {
-    const why = total(t) < 2 ? 'Uma tropa precisa ficar para guardar o território.' : G().phase === 'attack' && !attackTargets(code).length ? 'Nenhum inimigo vizinho.' : 'Mover encerra o seu turno.'
-    return `${head(esc(landName(code)), pieces(t))}<p class="muted">${why}</p>`
-  }
-  if (kind === 'place') {
-    const left = G().players[me].reserve - spent()
-    return `${head(esc(landName(code)), `<b class="points">${left} pontos</b>`)}
-      <div class="shop">${shopKinds().map((k) => `<div class="unit"><img src="${unitPictures(player(me).color)[k] || ''}" alt=""><b>${UNITS[k].name}</b><small>custa ${UNITS[k].cost}</small><div class="stat"><span>Ataque</span>${pips(UNITS[k].stats[0])}</div><div class="stat"><span>Defesa</span>${pips(UNITS[k].stats[1])}</div>${stepper(k)}</div>`).join('')}</div>
-      <div class="row">${button('allSoldiers', 'Tudo em soldados')}${button('place', 'Colocar tropas', 'gold grow', off(!spent()))}</div>`
-  }
-  if (kind === 'attack') {
-    const max = total(land(source)) - 1
-    return `${head(`${esc(landName(source))} → ${esc(landName(code))}`)}
-      <div class="versus"><div id="squad">${pieces(squadOf(land(source), amount))}</div><b class="red">contra</b>${pieces(t)}</div>
-      ${max > 1 ? `<label class="slide"><span>Tropas</span><input type="range" id="amount" min="1" max="${max}" value="${amount}"><b id="amount-label">${amount} de ${max}</b></label>` : ''}
-      <p>Chance de conquistar: <b class="big" id="chance">${chance()}%</b></p>
-      ${button('attack', icon('swords') + 'Atacar', 'go wide')}`
-  }
-  const l = limits()
-  return `${head(`${esc(landName(source))} → ${esc(landName(code))}`)}${isFar() ? '<p class="muted">Tão longe, só tanques.</p>' : ''}
-    <div class="moves">${KINDS.filter((k) => l[k]).map((k) => `<span>${UNITS[k].many}</span>${stepper(k)}`).join('')}</div>
-    ${button('move', icon('move') + 'Mover e encerrar turno', 'green wide', off(!total(qty)))}`
-}
-const limits = () => {
+function limits() {
   const t = land(source)
   return isFar() ? { i: 0, t: t.t, g: 0 } : { i: t.i, t: t.t, g: t.g }
 }
-function renderPop() {
-  const el = $('#pop')
-  if (!el) return
-  el.hidden = !popup
-  if (!popup) return
-  el.className = 'card pop-' + popup.kind
-  el.innerHTML = popHtml()
+const stepper = (k) => `<div class="stepper"><span>${UNITS[k].many}</span>${button('less', '−', '', `data-kind="${k}" aria-label="Menos ${UNITS[k].many}"`)}<b>${qty[k]}</b>${button('more', '+', '', `data-kind="${k}" aria-label="Mais ${UNITS[k].many}"`)}</div>`
+const side_ = (label, code, n, note) => `<div class="side"><small>${label}</small><b>${chip(player(land(code).owner))} ${esc(landName(code))}</b><span class="count">${n}</span><small>${note}</small></div>`
+function confirmHtml() {
+  if (mode === 'move') {
+    const l = limits()
+    return `<h3>Mover de ${esc(landName(source))} para ${esc(landName(destination))}?</h3>${KINDS.filter((k) => l[k]).map(stepper).join('')}
+      <p class="muted">${isFar() ? 'Tão longe, só tanques. ' : ''}Mover encerra o seu turno.</p>
+      <div class="row">${button('move', 'Sim, mover', 'green grow', off(!total(qty)))}${button('back', 'Voltar')}</div>`
+  }
+  const force = squad(), target = land(destination)
+  const parts = (t) => KINDS.filter((k) => t[k]).map((k) => t[k] + ' ' + unitName(k, t[k]).toLowerCase()).join(', ')
+  const chance = window.WS?.odds(force, target, 1500, !G().barraged.includes(source)) ?? '?'
+  return `<h3>Confirmar ataque?</h3><div class="versus">${side_('Você ataca de', source, total(force), parts(force))}<b class="red">→</b>${side_('Defende', destination, total(target), parts(target))}</div>
+    <p class="center">Chance de conquistar: <b class="big">${chance}%</b></p>
+    <div class="row">${button('attack', 'Sim, atacar', 'go grow')}${button('back', 'Voltar')}</div>`
 }
-/* Rodapé: em que passo estou e o que fazer. Os botões ficam no centro de baixo do tabuleiro. */
+// Atacar/Mover, confirmação e etiquetas ficam sobre o próprio tabuleiro.
+function renderBoardUi() {
+  const bar = $('#actions'), box = $('#confirm'), tags = $('#tags')
+  if (!bar) return
+  const open_ = canAct() && source && G().phase !== 'reinforce'
+  bar.hidden = !open_ || !!destination
+  if (!bar.hidden) {
+    bar.innerHTML = mode
+      ? `<span>${mode === 'attack' ? 'Toque num inimigo em vermelho' : 'Toque num destino em verde'}</span>${button('back', 'Cancelar')}`
+      : `${G().phase === 'attack' ? button('modeAttack', 'Atacar', 'go', off(!attackTargets(source).length)) : ''}${button('modeMove', 'Mover', 'green', off(!moveTargets(source).length))}`
+  }
+  box.hidden = !open_ || !destination
+  if (!box.hidden) box.innerHTML = confirmHtml()
+  tags.innerHTML = open_
+    ? `<span class="tag own" data-at="${source}">SEU: ${esc(landName(source))}</span>${destination ? `<span class="tag ${mode}" data-at="${destination}">${mode === 'attack' ? 'ALVO' : 'PARA'}: ${esc(landName(destination))}</span>` : ''}`
+    : ''
+  placeTags()
+}
+function placeTags() {
+  if (!board?.where) return
+  for (const tag of document.querySelectorAll('#tags .tag')) {
+    const [x, y] = board.where(tag.dataset.at)
+    const at = `${Math.round(x)}px ${Math.round(y + (tag.classList.contains('own') ? -52 : 22))}px`
+    if (tag.style.translate !== at) tag.style.translate = at
+  }
+}
 function renderDock() {
   const g = G()
   if (!g) return
-  const stats = g.players[me], my = mine() && g.phase !== 'finished'
-  const steps = `<ol class="steps">${PHASES.map((k, i) => `<li class="${my && g.phase === k ? 'active ' + k : ''}"><b>${i + 1}</b>${PHASE_NAMES[i]}</li>`).join('')}</ol>`
-  let hint, main = ''
-  if (g.phase === 'finished') {
-    hint = `Vitória de ${g.winners.map(nick).join(' e ')}`
-    main = host() ? button('rematch', 'Nova partida', 'go') : ''
-  } else if (!owned(me).length) hint = 'Você foi eliminado. Acompanhe a partida.'
-  else if (!my) {
-    hint = `Vez de ${nick(g.turn)}`
-    main = button('skip', skip ? 'Pulando…' : 'Pular até a minha vez', '', off(skip))
-  } else if (mode && !destination) {
-    hint = mode === 'attack' ? '<span class="red">Toque num inimigo em vermelho</span>' : '<span class="green">Toque num destino em verde</span>'
-    main = button('cancel', 'Cancelar')
-  } else if (g.phase === 'reinforce') {
-    const must = stats.cards.length >= 5
-    hint = must ? 'Troque cartas para continuar' : stats.reserve ? `<span class="gold-text">${stats.reserve} pontos</span> · toque num território seu` : 'Reforços colocados'
-    main = `${g.placed.length ? button('undo', 'Desfazer') : ''}${stats.boosts ? button('boost', 'Usar reforço +' + BOOST, 'gold') : ''}${findTrade(stats.cards) ? button('cards', 'Trocar cartas +' + g.tradeValue, 'gold') : ''}${must ? '' : button('next', 'Ir para o ataque', stats.reserve ? '' : 'go')}`
+  const stats = g.players[me]
+  const small = `<span class="only-small row">${button('mission', 'Missão')}${button('cards', 'Cartas ' + (stats.cards.length + stats.boosts), 'gold')}${button('more_', 'Mais')}</span>`
+  let html
+  if (playing) html = `<span class="headline grow">Batalha em andamento</span>${solo ? button('fast', fast ? 'Velocidade normal' : 'Acelerar') + button('skip', 'Pular animação', 'gold') : ''}`
+  else if (g.phase === 'finished') html = `<span class="headline grow">Vitória de ${g.winners.map(nick).join(' e ')}</span>${host() ? button('rematch', 'Nova partida', 'go') : '<span>Aguardando o anfitrião</span>'}`
+  else if (!owned(me).length) html = '<span class="headline grow">Você foi eliminado. Acompanhe a partida.</span>'
+  else if (!mine()) html = `<span class="headline grow">Vez de ${nick(g.turn)}</span>`
+  else if (g.phase === 'reinforce') {
+    const canUnit = (k) => button('place', `${UNITS[k].name} · ${UNITS[k].cost}`, k === 'i' ? 'go' : '', `data-kind="${k}" ${off(!source || stats.reserve < UNITS[k].cost)}`)
+    html = `<span class="headline">${source ? esc(landName(source)) : 'Toque num território seu'}<br><span class="red">${stats.reserve} pontos de reforço</span></span>
+      ${shopKinds().map(canUnit).join('')}${shopKinds().length > 1 ? button('placeAll', 'Tudo em soldados', '', off(!source || !stats.reserve)) : ''}<span class="grow"></span>
+      ${stats.boosts ? button('boost', 'Usar reforço +' + BOOST, 'gold') : ''}${findTrade(stats.cards) ? button('cards', 'Troca disponível: +' + g.tradeValue, 'gold ready') : ''}${button('undo', 'Desfazer')}${button('next', 'Ir para o ataque', 'gold', off(stats.cards.length >= 5))}`
   } else if (g.phase === 'attack') {
-    hint = destination ? (mode === 'attack' ? 'Quantas tropas vão atacar?' : 'Quantas tropas vão se mover?') : source ? 'Atacar ou mover?' : 'Toque num território seu'
-    main = choice() + button('next', 'Terminar ataques')
+    html = `<span class="headline grow">${destination ? 'Confirme o ataque' : mode ? 'Escolha o alvo' : source ? esc(landName(source)) + ': atacar ou mover?' : 'Toque num território seu'}</span>${button('next', 'Encerrar ataques', 'gold')}`
   } else {
-    hint = 'Mova tropas uma vez, se quiser'
-    main = choice() + button('next', 'Encerrar turno', 'gold')
+    html = `<span class="headline grow">${destination ? 'Confirme o movimento' : mode ? 'Escolha o destino' : 'Mova uma vez ou encerre o turno'}</span>${button('next', 'Encerrar turno', 'gold')}`
   }
-  dock.innerHTML = `${steps}<span class="hint">${hint}</span>${canAct() ? picker() : ''}`
-  const bar = $('#actions')
-  if (!bar) return
-  bar.innerHTML = main
-  // Com um cartão de confirmar aberto, só ele tem botões.
-  bar.hidden = !main || ['place', 'attack', 'move'].includes(popup?.kind)
-  bar.classList.toggle('wait', playing && my)
-}
-// Atacar e Mover ficam sempre no mesmo lugar e acendem quando há um território escolhido.
-function choice() {
-  const can = canAct() && source
-  const attack = G().phase === 'attack' ? button('modeAttack', icon('swords') + 'Atacar', 'go big-act', off(!can || !attackTargets(source).length)) : ''
-  return attack + button('modeMove', icon('move') + 'Mover', 'green big-act', off(!can || !moveTargets(source).length))
+  dock.innerHTML = html + (canAct() ? picker() : '') + small
 }
 // Alternativa ao toque no mapa, para teclado e leitor de tela.
 function picker() {
@@ -589,53 +559,62 @@ function picker() {
 function missionCard() {
   const s = G().players[me]
   const percent = s.progress?.need ? Math.min(100, (100 * s.progress.have) / s.progress.need) : 0
-  return `<div class="card mission"><span class="gold-text">Sua missão</span><p>${esc(s.goal)}</p>${s.progress ? `<div class="meter"><i style="width:${percent}%"></i></div><span class="muted">${s.progress.have} de ${s.progress.need}</span>` : ''}</div>`
+  return `<div class="card"><span class="red">Sua missão</span><h3>${esc(s.goal)}</h3>${s.progress ? `<div class="meter"><i style="width:${percent}%"></i></div><span class="muted">${s.progress.have} de ${s.progress.need}</span>` : ''}</div>`
 }
 function continentCard() {
   const rows = Object.values(mapDef().continents || {}).map((c) => {
-    const have = c.territories.filter((t) => land(t).owner === me).length, full = have === c.territories.length
-    return `<div class="row spread ${full ? 'green' : ''}"><span>${esc(c.name)}</span><b>${full ? 'seu' : have + '/' + c.territories.length} <small>+${c.bonus}</small></b></div>`
+    const have = c.territories.filter((t) => land(t).owner === me).length
+    return `<div class="row spread"><span>${esc(c.name)}</span><b class="${have === c.territories.length ? 'green' : ''}">+${c.bonus} · ${have === c.territories.length ? 'seu' : have + '/' + c.territories.length}</b></div>`
   })
-  return `<div class="card continents"><span class="gold-text">Continentes</span>${rows.join('')}</div>`
+  return `<div class="card"><span class="red">Bônus de continente</span>${rows.join('')}</div>`
 }
 function sideButtons() {
   const g = G(), offers = g.offers.filter((a) => a.to === me).length
-  const tile = (action, symbol, label, badge, cls = '') => button(action, `${icon(symbol)}<span>${label}</span>${badge ? `<em>${badge}</em>` : ''}`, 'tile ' + cls)
-  return `<div class="tiles">${tile('cards', 'layers', 'Cartas', g.players[me].cards.length + g.players[me].boosts)}${tile('alliances', 'handshake', 'Alianças', offers, offers ? 'go' : '')}${tile('units', 'info', 'Tropas')}${tile('log', 'scroll-text', 'Diário')}${solo ? '' : tile('chat', 'messages-square', 'Chat', room.chat.length)}</div>`
+  return `${button('cards', 'Cartas na mão: ' + (g.players[me].cards.length + g.players[me].boosts), 'gold')}
+    ${button('alliances', 'Alianças' + (offers ? ' (' + offers + ')' : ''), offers ? 'go' : '')}
+    ${button('units', 'Tropas e atributos')}${button('log', 'Diário de guerra')}${solo ? '' : chatButton()}`
 }
 function renderGame() {
   const g = G()
   const turnKey = [g.turn, g.round, g.phase].join()
   if (selectionKey !== turnKey) {
-    reset()
+    source = destination = mode = null
+    qty = { i: 0, t: 0, g: 0 }
     selectionKey = turnKey
   }
-  if (shownTurn !== g.turn + g.round) {
-    shownTurn = g.turn + g.round
-    shownLeft = null
-  }
-  if ((source && land(source).owner !== me) || (destination && !targets().includes(destination))) reset()
-  topBar(room.players.map((p) => `<button type="button" data-action="player" data-id="${p.id}" class="player ${g.turn === p.id ? 'turn' : ''} ${owned(p.id).length ? '' : 'out'}">${chip(p)}<span>${p.id === me ? 'Você' : esc(p.name)}</span><b>${owned(p.id).length}</b></button>`).join(''))
+  if (source && land(source).owner !== me) source = destination = mode = null
+  if (destination && !targets().includes(destination)) destination = null
+  topBar(room.players.map((p) => {
+    const list = owned(p.id)
+    const troops = list.reduce((n, t) => n + total(t), 0)
+    return `<div class="player ${g.turn === p.id ? 'turn' : ''} ${list.length ? '' : 'out'}">${chip(p)}<b>${p.id === me ? 'Você' : esc(p.name)}</b>${room.settings.teams ? '<small>Eq. ' + p.team + '</small>' : ''}<small>${list.length} terr · ${troops} tropas</small><span class="hand-count" title="Cartas na mão">${g.players[p.id].cardCount} <span>${g.players[p.id].cardCount === 1 ? 'carta' : 'cartas'}</span></span></div>`
+  }).join(''))
   // Proposta recebida ou trégua fechada comigo avisam com som.
   const pacts = [...g.offers.filter((a) => a.to === me), ...g.alliances.filter((a) => [a.to, a.from].includes(me))].map((a) => a.from + a.to + (a.until || '?'))
   if (diplomacy && pacts.some((k) => !diplomacy.includes(k))) sfx('alliance')
   diplomacy = pacts
   updateClock()
-  if (!$('#pop')) hud.innerHTML = `<div class="card tip" hidden></div><div id="deck"><div class="card" id="pop" hidden></div><div id="actions" hidden></div></div><div class="tools">${button('zoomIn', '+', 'square', 'aria-label="Aproximar"')}${button('zoomOut', '−', 'square', 'aria-label="Afastar"')}${button('center', icon('globe'), 'square', 'aria-label="Ver o mapa todo"')}</div>`
-  side.innerHTML = `${missionCard()}${continentCard()}${g.contenders.length && g.phase !== 'finished' ? `<p class="red">Vitória iminente: ${g.contenders.map(nick).join(', ')}</p>` : ''}${sideButtons()}`
-  refresh()
+  let phases = hud.querySelector('.phases')
+  if (!phases) {
+    hud.innerHTML = `<div class="card phases"></div><div class="card tip" hidden></div><div id="tags"></div><div class="card" id="actions" hidden></div><div class="card" id="confirm" hidden></div><div class="tools">${button('zoomIn', '+', 'square', 'aria-label="Aproximar"')}${button('zoomOut', '−', 'square', 'aria-label="Afastar"')}${button('center', icon('globe'), 'square', 'aria-label="Ver o mapa todo"')}</div>`
+    phases = hud.querySelector('.phases')
+  }
+  phases.innerHTML = `<span class="round">Rodada ${g.round}</span>${PHASES.map((k, i) => `<span class="${g.phase === k ? 'active' : ''}">${PHASE_NAMES[i]}</span>`).join('')}`
+  side.innerHTML = `${g.contenders.length && g.phase !== 'finished' ? `<div class="card red">Vitória iminente: ${g.contenders.map(nick).join(', ')}</div>` : ''}
+    ${missionCard()}${continentCard()}${g.event ? `<div class="card">${esc(g.event)}</div>` : ''}${sideButtons()}`
+  renderDock()
+  renderBoardUi()
+  if (!playing) selection()
   if (g.phase === 'finished' && !playing && panelName !== 'victory') victory()
   if (g.phase !== 'finished' && panelName === 'victory') modal.close()
 }
 function updateClock() {
   const el = $('#timer')
   if (!el || !room?.game) return
-  // Parado enquanto a batalha acontece: o servidor devolve esse tempo.
-  const left = playing && mine() && shownLeft != null ? shownLeft : Math.max(0, Math.ceil((G().deadline - Date.now() - clockDiff) / 1000))
-  shownLeft = left
+  const left = Math.max(0, Math.ceil((G().deadline - Date.now() - clockDiff) / 1000))
   el.textContent = Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0')
   el.classList.toggle('urgent', left <= 10)
-  if (mine() && !playing && left <= 5 && left > 0 && lastTick !== left) sfx('tick')
+  if (mine() && left <= 5 && left > 0 && lastTick !== left) sfx('tick')
   lastTick = left
 }
 
@@ -652,10 +631,6 @@ function volume() {
   const row = (id, label) => `<label class="slide"><span>${label}</span><input type="range" min="0" max="100" value="${Math.round(v[id] * 100)}" data-volume="${id}"><b>${Math.round(v[id] * 100)}%</b></label>`
   open('volume', 'Volume', `<div class="col">${row('master', 'Geral')}${row('effects', 'Efeitos')}${row('drums', 'Tambores')}${button('mute', icon(isMuted() ? 'volume-2' : 'volume-x') + (isMuted() ? 'Ligar o som' : 'Silenciar tudo'), isMuted() ? 'gold' : '')}</div>`)
 }
-function menu() {
-  open('menu', 'Menu', `<div class="col">${room?.game ? missionCard() + continentCard() + sideButtons() : button('units', 'Tropas e atributos')}
-    ${button('volume', icon('volume-2') + 'Volume')}${button('help', icon('book-open') + 'Como jogar')}${room ? button('leave', icon('log-out') + 'Sair da sala') : ''}</div>`)
-}
 // O livrinho: uma página por assunto.
 let page = 0
 function help() {
@@ -664,8 +639,8 @@ function help() {
   const pages = [
     ['Seu objetivo', '<p>Cada jogador tem uma <b>missão secreta</b>, mostrada ao lado do mapa com o seu progresso.</p><p>Cumpra a missão e segure até o <b>fim da rodada</b>. Os outros ainda têm esse tempo para impedir você.</p>'],
     ['1 · Reforçar', `<p>No começo da vez você ganha pontos: no mínimo 3, e mais se dominar um continente inteiro.</p><p>Toque num <b>território seu</b>, escolha as tropas com − e + e confirme em <b>Colocar tropas</b>. Errou? Use <b>Desfazer</b>.</p><p>Pontos que sobram ficam guardados.</p>`],
-    ['2 · Atacar', '<p>Toque num território seu, escolha <b class="red">Atacar</b> e toque num <b class="red">inimigo em vermelho</b>.</p><p>Decida quantas tropas enviar e veja a chance de conquistar. Elas lutam até vencer ou cair.</p><p><b>Venceu:</b> os sobreviventes ocupam o território.<br><b>Perdeu:</b> quem ficou em casa está salvo.</p><p>Uma tropa sempre fica para guardar a origem.</p>'],
-    ['3 · Mover', `<p>Escolha <b class="green">Mover</b> e toque num <b class="green">território seu em verde</b>.</p><p>É um movimento por turno, e ele <b>encerra a sua vez</b>.${only ? '' : ' Só tanques andam dois territórios.'}</p>`],
+    ['2 · Atacar', '<p>Toque num território seu, escolha <b class="red">Atacar</b> e toque num <b class="red">inimigo em vermelho</b>.</p><p>Com tanque ou artilharia aparece uma confirmação com a chance de conquistar; só com soldados o ataque sai direto. Todas as tropas disponíveis lutam até vencer ou cair.</p><p><b>Venceu:</b> os sobreviventes ocupam o território.<br><b>Perdeu:</b> quem ficou em casa está salvo.</p><p>Uma tropa sempre fica para guardar a origem.</p>'],
+    ['3 · Mover', `<p>Toque num território seu, escolha <b class="green">Mover</b> e toque num <b class="green">território seu em verde</b>.</p><p>É um movimento por turno, e ele <b>encerra a sua vez</b>.${only ? '' : ' Só tanques andam dois territórios.'}</p>`],
     ['Cartas de troca', `<p>A <b>primeira conquista</b> do turno joga o dado, e ele decide a carta:</p>${only ? '<p>Nesta partida todas são de <b>Soldado</b>.</p>' : '<p>1 ou 2: Soldado · 3 ou 4: Artilharia<br>5: Tanque · 6: Coringa</p>'}<p>Junte <b>três iguais ou três diferentes</b> e troque no reforço. Cada troca da partida vale mais: 4, 6, 8, 10, 12, 15…</p><p>Se a carta for de um território seu, ele ganha 2 soldados. Com 5 cartas, trocar é obrigatório.</p>`],
     ['Cartas de reforço', `<p>Conquiste <b>${BOOST_AT} territórios no mesmo turno</b> para ganhar uma.</p><p>Use quando quiser, na hora de reforçar: ela vale <b class="gold-text">+${BOOST} pontos</b> na hora. Fica em <b>Cartas</b>.</p>`],
     ['As peças', only ? unit('i', 'Custa 1. Nesta partida só existem soldados.') : unit('i', 'Custa 1. A melhor para defender.') + unit('g', 'Custa 2. Até 3 peças atiram antes da luta. Defende mal.') + unit('t', 'Custa 3. Aguenta 2 golpes, ataca com +1 e anda 2 territórios.')],
@@ -678,6 +653,7 @@ function help() {
 function units() {
   const color = room && me ? player(me).color : '#d6301f'
   const img = unitPictures(color)
+  const pips = (n) => '<span class="pips">' + [1, 2, 3].map((i) => `<i class="${i <= n ? 'f' : ''}"></i>`).join('') + '</span>'
   open('units', 'Cada peça tem um trabalho', `<div class="units">${shopKinds().map((k) => {
     const u = UNITS[k]
     return `<section class="card"><img src="${img[k] || ''}" alt="${u.name}"><h2>${u.name}</h2><p class="red">${u.role}</p><div class="stat"><span>Custo</span>${pips(u.cost)}</div><div class="stat"><span>Ataque</span>${pips(u.stats[0])}</div><div class="stat"><span>Defesa</span>${pips(u.stats[1])}</div>${u.rows.map(([a, b]) => `<div class="stat"><span>${a}</span><b>${b}</b></div>`).join('')}</section>`
@@ -763,18 +739,11 @@ document.addEventListener('change', (e) => {
 })
 document.addEventListener('input', (e) => {
   const el = e.target
-  if (el.dataset.volume) {
-    setVolume(el.dataset.volume, el.value / 100)
-    el.nextElementSibling.textContent = el.value + '%'
-    if (el.dataset.volume === 'drums') drums()
-  } else if (el.id === 'amount') {
-    amount = Number(el.value)
-    $('#amount-label').textContent = `${amount} de ${el.max}`
-    $('#squad').innerHTML = pieces(squadOf(land(source), amount))
-    $('#chance').textContent = chance() + '%'
-  }
+  if (!el.dataset.volume) return
+  setVolume(el.dataset.volume, el.value / 100)
+  el.nextElementSibling.textContent = el.value + '%'
+  if (el.dataset.volume === 'drums') music(!!room?.game && getVolumes().drums > 0)
 })
-const drums = () => music(!!room?.game && getVolumes().drums > 0)
 const act = async (action) => {
   if (playing) return
   await request(action)
@@ -809,16 +778,11 @@ document.addEventListener('click', async (e) => {
       }
     }
     case 'volume': return volume()
-    case 'menu': return menu()
     case 'mute':
       setMuted(!isMuted())
       sfx('click')
-      volume()
-      return room?.game ? renderGame() : document.querySelector('#top [data-action=volume]')?.replaceWith(document.createRange().createContextualFragment(square('volume', isMuted() ? 'volume-x' : 'volume-2', 'Volume')))
-    case 'player': {
-      const p = player(id), list = owned(id), count = G().players[id].cardCount
-      return toast(`${p.name}: ${list.length} territórios, ${list.reduce((n, t) => n + total(t), 0)} tropas, ${count} ${count === 1 ? 'carta' : 'cartas'}${room.settings.teams ? ', equipe ' + p.team : ''}`)
-    }
+      document.querySelector('#top [data-action=volume]').outerHTML = square('volume', isMuted() ? 'volume-x' : 'volume-2', 'Volume')
+      return volume()
     case 'close': return modal.close()
     case 'help':
       page = 0
@@ -830,6 +794,14 @@ document.addEventListener('click', async (e) => {
     case 'boost':
       modal.close()
       return act({ type: 'boost' })
+    case 'modeAttack':
+    case 'modeMove':
+      mode = action === 'modeAttack' ? 'attack' : 'move'
+      return refresh()
+    case 'back':
+      if (destination) destination = null
+      else mode = null
+      return refresh()
     case 'units': return units()
     case 'invite':
       try {
@@ -857,6 +829,8 @@ document.addEventListener('click', async (e) => {
     case 'accept':
     case 'reject': return request({ type: 'reply', from: id, accept: action === 'accept' })
     case 'log': return open('log', 'Diário de guerra', G().log.slice().reverse().map((l) => `<p>${esc(l)}</p>`).join(''))
+    case 'mission': return open('mission', 'Missão e continentes', `<div class="col">${missionCard()}${continentCard()}</div>`)
+    case 'more_': return open('more', 'Mais', `<div class="col">${sideButtons()}</div>`)
     case 'cards':
       cardPick = []
       return cards()
@@ -876,49 +850,43 @@ document.addEventListener('click', async (e) => {
     case 'center': return board?.center()
     case 'skip':
       skip = true
-      board?.setSpeed(30)
+      return board?.setSpeed(30)
+    case 'fast':
+      fast = !fast
+      localStorage.fast = fast ? 'on' : 'off'
+      board?.setSpeed(fast ? 2.4 : 1)
       return renderDock()
-    case 'closePop':
-    case 'cancel':
-      reset()
-      return refresh()
-    case 'modeAttack':
-    case 'modeMove':
-      mode = action === 'modeAttack' ? 'attack' : 'move'
-      popup = null
-      return refresh()
     case 'less':
     case 'more': {
       const next = qty[kind] + (action === 'more' ? 1 : -1)
-      if (next < 0) return
-      if (action === 'more') {
-        if (popup?.kind === 'place' && spent() + UNITS[kind].cost > G().players[me].reserve) return toast('Faltam pontos para mais um ' + UNITS[kind].name.toLowerCase())
-        if (popup?.kind === 'move' && (next > limits()[kind] || total(qty) >= total(land(source)) - 1)) return toast('Uma tropa precisa ficar na origem')
-      }
+      if (next < 0 || (action === 'more' && (next > limits()[kind] || total(qty) >= total(land(source)) - 1))) return
       qty[kind] = next
       sfx('click')
-      return renderPop()
+      return renderBoardUi()
     }
-    case 'allSoldiers':
-      qty = { i: G().players[me].reserve, t: 0, g: 0 }
-      return renderPop()
-    case 'place': {
-      const cart = { ...qty }, to = source
-      reset()
-      for (const k of KINDS) if (cart[k]) await request({ type: 'place', to, unit: k, count: cart[k] })
-      return
-    }
+    case 'place': return act({ type: 'place', to: source, unit: kind, count: 1 })
+    case 'placeAll': return act({ type: 'place', to: source, unit: 'i', count: G().players[me].reserve })
     case 'undo': return act({ type: 'undo' })
     case 'next': return act({ type: 'next' })
-    case 'attack': {
-      const go = { type: 'attack', from: source, to: destination, count: amount }
-      reset()
+    case 'attack': return attackNow()
+    case 'move': {
+      const go = { type: 'move', from: source, to: destination, units: { ...qty } }
+      source = destination = mode = null
       return act(go)
     }
-    case 'move': return act({ type: 'move', from: source, to: destination, units: { ...qty } })
   }
 })
-setInterval(updateClock, 500)
+// A velocidade acelerada por "Pular" volta ao normal quando a fila termina.
+setInterval(() => {
+  updateClock()
+  if (!playing) board?.setSpeed(fast ? 2.4 : 1)
+}, 500)
+
+// As etiquetas acompanham o território quando o mapa se move.
+;(function follow() {
+  placeTags()
+  requestAnimationFrame(follow)
+})()
 
 addEventListener('load', () => {
   const code = codeFromURL()
