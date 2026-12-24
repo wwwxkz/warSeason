@@ -132,8 +132,12 @@ button.ready { animation: glow 1.2s infinite }
 .slide { display: grid; grid-template-columns: 74px 1fr 56px; align-items: center; gap: 10px } .slide input { padding: 0; border: 0; background: none; accent-color: var(--yellow) }
 .playcard.boost { display: flex; align-items: center; border: 3px solid var(--ink); border-radius: 10px; font: 600 16px Oswald, sans-serif; width: 104px; height: 140px; flex: none } .boost strong { padding: 4px; align-self: stretch; text-align: center; background: var(--head); color: #fff } .plus { font-size: 44px; line-height: 1; color: #a86b00 }
 
-#tags button.hit { left: -20px; width: 40px; height: 40px; min-height: 0; padding: 0; border-radius: 50%; font-size: 22px; line-height: 1; pointer-events: auto; border: 3px solid #fff; box-shadow: 0 3px 0 #000 }
+#tags button.hit { left: -15px; width: 30px; height: 30px; min-height: 0; padding: 0; border-radius: 50%; font-size: 17px; line-height: 1; pointer-events: auto; border: 3px solid #fff; box-shadow: 0 3px 0 #000 }
 #tags button.hit.attack { background: var(--red); color: #fff } #tags button.hit.move { background: var(--green); color: #fff }
+
+#hud #actions { flex-wrap: wrap; justify-content: center }
+#hud #counts { inset: 0; pointer-events: none; overflow: hidden }
+#counts .count-tag { position: absolute; left: -13px; top: 0; min-width: 26px; padding: 0 4px; text-align: center; font: 600 15px/20px Oswald, sans-serif; color: #fff; background: #16140fd9; border: 2px solid var(--pc); border-radius: 9px }
 
 #offline { position: fixed; top: 0; left: 50%; translate: -50% 0; z-index: 9; padding: 6px 16px; background: var(--red); color: #fff; border-radius: 0 0 10px 10px }
 .only-small { display: none }

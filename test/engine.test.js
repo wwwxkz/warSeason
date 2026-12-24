@@ -146,6 +146,7 @@ test('Batalha única: conquista, ocupação, dado da carta e tempo devolvido', (
   const before = g.deadline
   assert.throws(() => issue(r, 'attack', { from: 'BR', to: 'JP' }))
   for (const count of [0, 6, -1, 1.5, '2']) assert.throws(() => issue(r, 'attack', { from: 'BR', to: 'PE', count }))
+  g.taken = 2 // third conquest of the turn: the card is certain
   // Tank 6+1 and soldier 6 against 1, then 5 on the card die.
   faces(t, 6, 6, 1, 5)
   issue(r, 'attack', { from: 'BR', to: 'PE', count: 2 })
@@ -179,16 +180,18 @@ test('Artilharia: até 3 peças atiram, uma vez por origem no turno', (t) => {
   issue(r, 'attack', { from: 'BR', to: 'PE', count: 2 })
   assert.deepEqual(events(g, 'battle').map((e) => e.shots), [9, 0])
 })
-test('Uma carta por turno, e a terceira conquista dá uma carta de reforço', (t) => {
+test('Carta só na terceira conquista se a moeda da segunda falhar, e a terceira conquista dá uma carta de reforço', (t) => {
   const r = match(),
     g = r.game
   toAttack(r)
   for (const code of Object.keys(g.territories)) set(g, code, '1', 1)
   set(g, 'BR', '0', 20)
   const near = maps.world.territories.BR.neighbors.slice(0, 3)
-  for (const to of near) {
-    faces(t, 6, 6, 6, 1, 1)
+  for (const [n, to] of near.entries()) {
+    // On the second conquest the last face is the coin: 6 is a miss.
+    faces(t, 6, 6, 6, 1, ...(n === 1 ? [6] : [1]))
     issue(r, 'attack', { from: 'BR', to, count: 3 })
+    assert.equal(g.players[0].cards.length, n < 2 ? 0 : 1)
   }
   assert.equal(g.players[0].cards.length, 1)
   assert.equal(g.players[0].boosts, 1)
@@ -208,6 +211,7 @@ test('Só soldados: sem tanque nem artilharia, e toda carta é de soldado', (t) 
   toAttack(r)
   set(g, 'BR', '0', 5)
   set(g, 'PE', '1', 1)
+  g.taken = 2
   faces(t, 6, 6, 6, 1, 6)
   issue(r, 'attack', { from: 'BR', to: 'PE', count: 3 })
   assert.deepEqual(g.players[0].cards, [{ territory: 'PE', kind: 'i' }])
@@ -270,6 +274,7 @@ test('Eliminação entrega as cartas', (t) => {
   g.players[0].cards = [{ kind: 'i', territory: null }]
   g.players[1].cards = []
   toAttack(r)
+  g.taken = 2
   faces(t, 6, 6, 1)
   issue(r, 'attack', { from: 'BR', to: 'PE' })
   assert.equal(g.players[1].cards.length, 2)

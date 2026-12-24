@@ -28,11 +28,11 @@ The interface is in Portuguese. Each turn has three steps, as in the War board g
 
 Every territory starts with 3 soldiers. You can undo placements, and you can end the step early to keep the unspent points.
 
-**Attack.** Tap a territory of yours, then the ⚔ mark on an enemy. Attack as many times as you like. A soldiers-only force attacks at once; with tanks or artillery you confirm first. Every troop that can leave goes. They fight until they conquer the territory or fall: survivors move in, and whoever stayed home is safe if the attack fails. Under the hood each exchange compares up to 3 rolls per side and ties go to the defender. Losses are soldiers first, then artillery, tanks last. Your weakest unit always stays behind. Artillery fires the first time each turn its territory attacks.
+**Attack.** Tap a territory of yours, then the ⚔ mark on an enemy. Attack as many times as you like. The attack starts at once. Every troop that can leave goes. They fight until they conquer the territory or fall: survivors move in, and whoever stayed home is safe if the attack fails. Under the hood each exchange compares up to 3 rolls per side and ties go to the defender. Losses are soldiers first, then artillery, tanks last. Your weakest unit always stays behind. Artillery fires the first time each turn its territory attacks.
 
 **Move.** After attacking, tap a territory of yours and the ➜ mark on the destination. Move as often as you like, but each unit only once per turn. Units go to a neighboring territory of yours; tanks alone may go 2 territories, through your own land.
 
-**Cards.** The first conquest of a turn rolls a die that decides your card: 1-2 soldier, 3-4 artillery, 5 tank, 6 joker. Trade three equal or three different ones (jokers are wild). The value grows for everybody: 4, 6, 8, 10, 12, 15, then +5. If you own the territory on a traded card it gets 2 soldiers. With 5 or more cards you must trade. Eliminating a player gives you their cards.
+**Cards.** You get at most one card a turn: a 50% chance on your second conquest, certain on the third. A die decides which: 1-2 soldier, 3-4 artillery, 5 tank, 6 joker. Trade three equal or three different ones (jokers are wild). The value grows for everybody: 4, 6, 8, 10, 12, 15, then +5. If you own the territory on a traded card it gets 2 soldiers. With 5 or more cards you must trade. Eliminating a player gives you their cards.
 
 **Reinforcement cards.** Conquering 3 territories in one turn gives a card worth 3 extra points, to use in any of your reinforce steps.
 

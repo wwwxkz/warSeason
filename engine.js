@@ -457,8 +457,9 @@ function battle(room, from, to, count) {
   target.owner = g.turn
   target.hurt = false
   moveAll(squad, target)
-  // The first conquest of the turn rolls the die that decides the card.
-  if (!g.conquered) {
+  // At most one card a turn: a coin toss on the 2nd conquest, certain from the 3rd on.
+  g.taken++
+  if (!g.conquered && (g.taken >= 3 || (g.taken === 2 && Math.random() < 0.5))) {
     g.conquered = true
     g.deadline += CARD_MS
     const value = die()
@@ -467,7 +468,7 @@ function battle(room, from, to, count) {
     g.players[g.turn].cards.push(card)
     emit(room, 'card', { player: g.turn, to, roll: value, card })
   }
-  if (++g.taken === BOOST_AT) {
+  if (g.taken === BOOST_AT) {
     g.players[g.turn].boosts++
     emit(room, 'boost', { player: g.turn })
     log(g, get(room, g.turn).name + ' ganhou uma carta de reforço.')
