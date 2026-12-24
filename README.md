@@ -10,6 +10,10 @@ You can download by clicking <a href="https://github.com/wwwxkz/warSeason/archiv
 
 You can have more information about the game by opening your browser's dev console (usually by clicking F12) and going to console option. There will be logs about all the game actions, and functions not integrated with the interface yet.
 
+### Run the server
+
+With Docker: `docker compose up -d --build`. Without it (Node 22 or newer): `npm start`. Either way the game is at http://localhost:8080
+
 ### How to play
 
 The interface is in Portuguese. Each turn has three steps: reinforce, attack and regroup.

@@ -28,7 +28,7 @@ services:
     init: true
     restart: unless-stopped
     ports:
-      - "${WAR_PORT:-8080}:3000"
+      - "${WAR_PORT:-8080}:8080"
     volumes:
       - partidas:/app/data
     read_only: true
@@ -36,7 +36,7 @@ services:
     security_opt:
       - no-new-privileges:true
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:3000/health').then(r=>process.exit(r.ok?0:1))"]
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then(r=>process.exit(r.ok?0:1))"]
       interval: 30s
       timeout: 5s
       retries: 3
