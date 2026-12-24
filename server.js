@@ -201,6 +201,6 @@ const server = createServer(async (req, res) => {
   }
 })
 
-server.listen(Number(process.env.PORT || 3000), '0.0.0.0', () => {
+server.listen(Number(process.env.PORT || 8080), '0.0.0.0', () => {
   console.log('War Season online na porta', server.address().port)
 })
