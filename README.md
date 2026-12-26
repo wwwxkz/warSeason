@@ -12,7 +12,7 @@ You can have more information about the game by opening your browser's dev conso
 
 ### Run the server
 
-With Docker: `docker compose up -d --build`. Without it (Node 22 or newer): `npm start`. Either way the game is at http://localhost:8080
+With Docker: `docker compose up -d --build`. Without it (Node 22 or newer): `npm start`. The game is at http://localhost:8080 with Docker and http://localhost:3000 with `npm start`
 
 ### How to play
 
